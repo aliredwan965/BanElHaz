@@ -7,19 +7,15 @@ import com.bankelhazz.model.TileType
 
 /**
  * Complete 34-tile board definition for بنك الحظ (Bank El-Hazz).
- * Counter-clockwise order starting at Index 0 (Bottom-Left Corner: البداية).
+ * CLOCKWISE order starting at Index 0 (Bottom-Left Corner: البداية)
+ * moving UP the Left Column (القدس -> غزة -> ... -> بغداد),
+ * across the Top Row (نادي الحظ -> ... -> قطار الشرق السريع),
+ * DOWN the Right Column (الإسكندرية -> ... -> القاهرة -> السجن),
+ * and LEFT along the Bottom Row (الخرطوم -> ... -> قطر).
  * All currency values are strictly in جنيه.
  */
 object BoardData {
     const val BOARD_SIZE = 34
-    const val START_INDEX = 0
-    const val LUXOR_INDEX = 7
-    const val JAIL_INDEX = 10
-    const val CAIRO_INDEX = 11
-    const val TRAIN_INDEX = 17
-    const val GAS_STATION_INDEX = 20
-    const val CLUB_INDEX = 27
-    const val JERUSALEM_INDEX = 33
 
     const val START_SALARY = 200
     const val JAIL_FINE = 50
@@ -36,131 +32,129 @@ object BoardData {
             subtitle = "+200 جنيه"
         ),
 
-        // Bottom Row (Left to Right, indices 1–9)
+        // Left Column (Bottom to Top, indices 1–6)
         Tile(
             index = 1,
-            name = "قطر",
+            name = "القدس",
             type = TileType.CITY,
-            price = 150,
-            colorGroup = ColorGroup.GULF_YEMEN,
-            flag = CountryFlag.QATAR
+            price = 300,
+            colorGroup = ColorGroup.PALESTINE,
+            flag = CountryFlag.PALESTINE
         ),
         Tile(
             index = 2,
-            name = "الكويت",
+            name = "غزة",
             type = TileType.CITY,
             price = 250,
-            colorGroup = ColorGroup.GULF_YEMEN,
-            flag = CountryFlag.KUWAIT
+            colorGroup = ColorGroup.PALESTINE,
+            flag = CountryFlag.PALESTINE
         ),
         Tile(
             index = 3,
+            name = "أسحب ورقة حظك أو محاكمة",
+            type = TileType.CARD_CHOICE,
+            subtitle = "حظك أو محاكمة"
+        ),
+        Tile(
+            index = 4,
+            name = "بيروت",
+            type = TileType.CITY,
+            price = 300,
+            colorGroup = ColorGroup.LEVANT_GULF,
+            flag = CountryFlag.LEBANON
+        ),
+        Tile(
+            index = 5,
+            name = "الرياض",
+            type = TileType.CITY,
+            price = 250,
+            colorGroup = ColorGroup.LEVANT_GULF,
+            flag = CountryFlag.SAUDI_ARABIA
+        ),
+        Tile(
+            index = 6,
+            name = "بغداد",
+            type = TileType.CITY,
+            price = 250,
+            colorGroup = ColorGroup.LEVANT_GULF,
+            flag = CountryFlag.IRAQ
+        ),
+
+        // Index 7: Top-Left Corner
+        Tile(
+            index = 7,
+            name = "نادي الحظ",
+            type = TileType.CLUB,
+            subtitle = "استراحة آمنة"
+        ),
+
+        // Top Row (Left to Right, indices 8–16)
+        Tile(
+            index = 8,
+            name = "بني غازي",
+            type = TileType.CITY,
+            price = 150,
+            colorGroup = ColorGroup.RED_SEA_GULF,
+            flag = CountryFlag.LIBYA
+        ),
+        Tile(
+            index = 9,
+            name = "عدن",
+            type = TileType.CITY,
+            price = 100,
+            colorGroup = ColorGroup.RED_SEA_GULF,
+            flag = CountryFlag.YEMEN
+        ),
+        Tile(
+            index = 10,
             name = "محاكمة",
             type = TileType.COURT_CARD,
             subtitle = "اسحب بطاقة"
         ),
         Tile(
-            index = 4,
-            name = "صنعاء",
+            index = 11,
+            name = "البحرين",
             type = TileType.CITY,
-            price = 250,
-            colorGroup = ColorGroup.GULF_YEMEN,
-            flag = CountryFlag.YEMEN
+            price = 90,
+            colorGroup = ColorGroup.RED_SEA_GULF,
+            flag = CountryFlag.BAHRAIN
         ),
         Tile(
-            index = 5,
+            index = 12,
             name = "حظك",
             type = TileType.LUCK_CARD,
             subtitle = "اسحب بطاقة"
         ),
         Tile(
-            index = 6,
-            name = "بورسعيد",
-            type = TileType.CITY,
-            price = 250,
-            colorGroup = ColorGroup.NILE_JORDAN,
-            flag = CountryFlag.EGYPT
-        ),
-        Tile(
-            index = 7,
-            name = "الأقصر",
-            type = TileType.CITY,
-            price = 200,
-            colorGroup = ColorGroup.LUXOR_SOLO,
-            flag = CountryFlag.EGYPT,
-            subtitle = "بناء منفرد"
-        ),
-        Tile(
-            index = 8,
-            name = "عمان",
-            type = TileType.CITY,
-            price = 250,
-            colorGroup = ColorGroup.NILE_JORDAN,
-            flag = CountryFlag.JORDAN
-        ),
-        Tile(
-            index = 9,
-            name = "الخرطوم",
-            type = TileType.CITY,
-            price = 200,
-            colorGroup = ColorGroup.NILE_JORDAN,
-            flag = CountryFlag.SUDAN
-        ),
-
-        // Index 10: Bottom-Right Corner
-        Tile(
-            index = 10,
-            name = "السجن",
-            type = TileType.JAIL,
-            subtitle = "زيارة / سجن"
-        ),
-
-        // Right Column (Bottom to Top, indices 11–16)
-        Tile(
-            index = 11,
-            name = "القاهرة",
-            type = TileType.CITY,
-            price = 450,
-            colorGroup = ColorGroup.CAPITALS,
-            flag = CountryFlag.EGYPT
-        ),
-        Tile(
-            index = 12,
-            name = "دمشق",
-            type = TileType.CITY,
-            price = 350,
-            colorGroup = ColorGroup.CAPITALS,
-            flag = CountryFlag.SYRIA
-        ),
-        Tile(
             index = 13,
-            name = "أسوان",
+            name = "الدار البيضاء",
             type = TileType.CITY,
-            price = 300,
-            colorGroup = ColorGroup.CAPITALS,
-            flag = CountryFlag.EGYPT
+            price = 250,
+            colorGroup = ColorGroup.MAGHREB,
+            flag = CountryFlag.MOROCCO
         ),
         Tile(
             index = 14,
-            name = "محاكمة",
-            type = TileType.COURT_CARD,
-            subtitle = "اسحب بطاقة"
+            name = "محطة البنزين",
+            type = TileType.GAS_UTILITY,
+            price = 200,
+            subtitle = "النرد × 10"
         ),
         Tile(
             index = 15,
-            name = "حلب",
+            name = "تونس",
             type = TileType.CITY,
-            price = 300,
-            colorGroup = ColorGroup.NORTH,
-            flag = CountryFlag.SYRIA
+            price = 200,
+            colorGroup = ColorGroup.MAGHREB,
+            flag = CountryFlag.TUNISIA
         ),
         Tile(
             index = 16,
-            name = "الإسكندرية",
+            name = "الجزائر",
             type = TileType.CITY,
-            price = 325,
-            colorGroup = ColorGroup.NORTH,
-            flag = CountryFlag.EGYPT
+            price = 300,
+            colorGroup = ColorGroup.MAGHREB,
+            flag = CountryFlag.ALGERIA
         ),
 
         // Index 17: Top-Right Corner
@@ -172,133 +166,152 @@ object BoardData {
             subtitle = "تذكرة 50 جنيه"
         ),
 
-        // Top Row (Right to Left, indices 18–26)
+        // Right Column (Top to Bottom, indices 18–23)
         Tile(
             index = 18,
-            name = "الجزائر",
+            name = "الإسكندرية",
             type = TileType.CITY,
-            price = 300,
-            colorGroup = ColorGroup.MAGHREB,
-            flag = CountryFlag.ALGERIA
+            price = 325,
+            colorGroup = ColorGroup.NORTH,
+            flag = CountryFlag.EGYPT
         ),
         Tile(
             index = 19,
-            name = "تونس",
+            name = "حلب",
             type = TileType.CITY,
-            price = 200,
-            colorGroup = ColorGroup.MAGHREB,
-            flag = CountryFlag.TUNISIA
+            price = 300,
+            colorGroup = ColorGroup.NORTH,
+            flag = CountryFlag.SYRIA
         ),
         Tile(
             index = 20,
-            name = "محطة البنزين",
-            type = TileType.GAS_UTILITY,
-            price = 200,
-            subtitle = "النرد × 10"
-        ),
-        Tile(
-            index = 21,
-            name = "الدار البيضاء",
-            type = TileType.CITY,
-            price = 250,
-            colorGroup = ColorGroup.MAGHREB,
-            flag = CountryFlag.MOROCCO
-        ),
-        Tile(
-            index = 22,
-            name = "حظك",
-            type = TileType.LUCK_CARD,
-            subtitle = "اسحب بطاقة"
-        ),
-        Tile(
-            index = 23,
-            name = "البحرين",
-            type = TileType.CITY,
-            price = 90,
-            colorGroup = ColorGroup.RED_SEA_GULF,
-            flag = CountryFlag.BAHRAIN
-        ),
-        Tile(
-            index = 24,
             name = "محاكمة",
             type = TileType.COURT_CARD,
             subtitle = "اسحب بطاقة"
         ),
         Tile(
-            index = 25,
-            name = "عدن",
+            index = 21,
+            name = "أسوان",
             type = TileType.CITY,
-            price = 100,
-            colorGroup = ColorGroup.RED_SEA_GULF,
-            flag = CountryFlag.YEMEN
+            price = 300,
+            colorGroup = ColorGroup.CAPITALS,
+            flag = CountryFlag.EGYPT
+        ),
+        Tile(
+            index = 22,
+            name = "دمشق",
+            type = TileType.CITY,
+            price = 350,
+            colorGroup = ColorGroup.CAPITALS,
+            flag = CountryFlag.SYRIA
+        ),
+        Tile(
+            index = 23,
+            name = "القاهرة",
+            type = TileType.CITY,
+            price = 450,
+            colorGroup = ColorGroup.CAPITALS,
+            flag = CountryFlag.EGYPT
+        ),
+
+        // Index 24: Bottom-Right Corner
+        Tile(
+            index = 24,
+            name = "السجن",
+            type = TileType.JAIL,
+            subtitle = "زيارة / سجن"
+        ),
+
+        // Bottom Row (Right to Left, indices 25–33)
+        Tile(
+            index = 25,
+            name = "الخرطوم",
+            type = TileType.CITY,
+            price = 200,
+            colorGroup = ColorGroup.NILE_JORDAN,
+            flag = CountryFlag.SUDAN
         ),
         Tile(
             index = 26,
-            name = "بني غازي",
-            type = TileType.CITY,
-            price = 150,
-            colorGroup = ColorGroup.RED_SEA_GULF,
-            flag = CountryFlag.LIBYA
-        ),
-
-        // Index 27: Top-Left Corner
-        Tile(
-            index = 27,
-            name = "نادي الحظ",
-            type = TileType.CLUB,
-            subtitle = "استراحة آمنة"
-        ),
-
-        // Left Column (Top to Bottom, indices 28–33)
-        Tile(
-            index = 28,
-            name = "بغداد",
+            name = "عمان",
             type = TileType.CITY,
             price = 250,
-            colorGroup = ColorGroup.LEVANT_GULF,
-            flag = CountryFlag.IRAQ
+            colorGroup = ColorGroup.NILE_JORDAN,
+            flag = CountryFlag.OMAN
+        ),
+        Tile(
+            index = 27,
+            name = "الأقصر",
+            type = TileType.CITY,
+            price = 200,
+            colorGroup = ColorGroup.LUXOR_SOLO,
+            flag = CountryFlag.EGYPT,
+            subtitle = "بناء منفرد"
+        ),
+        Tile(
+            index = 28,
+            name = "بورسعيد",
+            type = TileType.CITY,
+            price = 250,
+            colorGroup = ColorGroup.NILE_JORDAN,
+            flag = CountryFlag.EGYPT
         ),
         Tile(
             index = 29,
-            name = "الرياض",
-            type = TileType.CITY,
-            price = 250,
-            colorGroup = ColorGroup.LEVANT_GULF,
-            flag = CountryFlag.SAUDI_ARABIA
+            name = "حظك",
+            type = TileType.LUCK_CARD,
+            subtitle = "اسحب بطاقة"
         ),
         Tile(
             index = 30,
-            name = "بيروت",
+            name = "صنعاء",
             type = TileType.CITY,
-            price = 300,
-            colorGroup = ColorGroup.LEVANT_GULF,
-            flag = CountryFlag.LEBANON
+            price = 250,
+            colorGroup = ColorGroup.GULF_YEMEN,
+            flag = CountryFlag.YEMEN
         ),
         Tile(
             index = 31,
-            name = "حظك أو محاكمة",
-            type = TileType.CARD_CHOICE,
-            subtitle = "اختر بطاقة"
+            name = "محاكمة",
+            type = TileType.COURT_CARD,
+            subtitle = "اسحب بطاقة"
         ),
         Tile(
             index = 32,
-            name = "غزة",
+            name = "الكويت",
             type = TileType.CITY,
             price = 250,
-            colorGroup = ColorGroup.PALESTINE,
-            flag = CountryFlag.PALESTINE
+            colorGroup = ColorGroup.GULF_YEMEN,
+            flag = CountryFlag.KUWAIT
         ),
         Tile(
             index = 33,
-            name = "القدس",
+            name = "قطر",
             type = TileType.CITY,
-            price = 300,
-            colorGroup = ColorGroup.PALESTINE,
-            flag = CountryFlag.PALESTINE
+            price = 150,
+            colorGroup = ColorGroup.GULF_YEMEN,
+            flag = CountryFlag.QATAR
         )
     )
 
+    // Dynamic index lookups by tile name / type so card and engine logic never drifts
+    val START_INDEX: Int = indexByName("البداية")              // 0
+    val JERUSALEM_INDEX: Int = indexByName("القدس")            // 1
+    val CARD_CHOICE_INDEX: Int = indexByType(TileType.CARD_CHOICE) // 3
+    val CLUB_INDEX: Int = indexByName("نادي الحظ")             // 7
+    val GAS_STATION_INDEX: Int = indexByName("محطة البنزين")   // 14
+    val TRAIN_INDEX: Int = indexByName("قطار الشرق السريع")    // 17
+    val CAIRO_INDEX: Int = indexByName("القاهرة")              // 23
+    val JAIL_INDEX: Int = indexByName("السجن")                 // 24
+    val LUXOR_INDEX: Int = indexByName("الأقصر")               // 27
+
     val courtTileIndices: List<Int> = tiles.filter { it.type == TileType.COURT_CARD }.map { it.index }
+
+    fun indexByName(name: String): Int =
+        tiles.first { it.name == name }.index
+
+    fun indexByType(type: TileType): Int =
+        tiles.first { it.type == type }.index
 
     fun tileAt(index: Int): Tile {
         val normalized = ((index % BOARD_SIZE) + BOARD_SIZE) % BOARD_SIZE
@@ -307,6 +320,9 @@ object BoardData {
 
     fun tilesInGroup(group: ColorGroup): List<Tile> = tiles.filter { it.colorGroup == group }
 
+    /**
+     * Moves backward (decreasing index clockwise-reversed) to find the nearest محاكمة tile.
+     */
     fun nearestCourtBehind(fromIndex: Int): Int {
         for (step in 1 until BOARD_SIZE) {
             val candidate = ((fromIndex - step) % BOARD_SIZE + BOARD_SIZE) % BOARD_SIZE

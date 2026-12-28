@@ -28,6 +28,7 @@ enum class CountryFlag(val code: String, val arabicName: String) {
     YEMEN("YE", "اليمن"),
     EGYPT("EG", "مصر"),
     JORDAN("JO", "الأردن"),
+    OMAN("OM", "عُمان"),
     SUDAN("SD", "السودان"),
     SYRIA("SY", "سوريا"),
     ALGERIA("DZ", "الجزائر"),

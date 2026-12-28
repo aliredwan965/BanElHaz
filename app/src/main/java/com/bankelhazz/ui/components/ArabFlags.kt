@@ -103,6 +103,14 @@ private fun DrawScope.drawFlag(flag: CountryFlag) {
             drawCircle(white, radius = h * 0.08f, center = Offset(w * 0.14f, h * 0.5f))
         }
 
+        CountryFlag.OMAN -> {
+            drawRect(white, Offset(w * 0.28f, 0f), Size(w * 0.72f, h / 3f))
+            drawRect(red, Offset(w * 0.28f, h / 3f), Size(w * 0.72f, h / 3f))
+            drawRect(green, Offset(w * 0.28f, 2f * h / 3f), Size(w * 0.72f, h / 3f))
+            drawRect(red, Offset(0f, 0f), Size(w * 0.30f, h))
+            drawCircle(white, radius = h * 0.10f, center = Offset(w * 0.15f, h * 0.25f))
+        }
+
         CountryFlag.SUDAN -> {
             drawRect(red, Offset(0f, 0f), Size(w, h / 3f))
             drawRect(white, Offset(0f, h / 3f), Size(w, h / 3f))
