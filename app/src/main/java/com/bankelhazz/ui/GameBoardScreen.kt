@@ -341,12 +341,12 @@ private fun AnimatedBoardCar(
 ) {
     val animX by animateDpAsState(
         targetValue = targetX,
-        animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
         label = "car_x_${player.id}"
     )
     val animY by animateDpAsState(
         targetValue = targetY,
-        animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
         label = "car_y_${player.id}"
     )
 
@@ -360,19 +360,19 @@ private fun AnimatedBoardCar(
     }
     val animRotation by animateFloatAsState(
         targetValue = continuousHeading,
-        animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing),
         label = "car_rot_${player.id}"
     )
 
-    // Subtle bounce/scale on tile landing
+    // Snappy subtle bounce/scale on tile landing
     val bounceScale = remember(player.id) { Animatable(1f) }
     var lastPos by remember(player.id) { mutableStateOf(player.position) }
     LaunchedEffect(player.position) {
         if (player.position != lastPos) {
             lastPos = player.position
-            delay(300L)
-            bounceScale.animateTo(1.18f, animationSpec = tween(110, easing = FastOutSlowInEasing))
-            bounceScale.animateTo(1.0f, animationSpec = tween(130, easing = FastOutSlowInEasing))
+            delay(130L)
+            bounceScale.animateTo(1.16f, animationSpec = tween(65, easing = FastOutSlowInEasing))
+            bounceScale.animateTo(1.0f, animationSpec = tween(75, easing = FastOutSlowInEasing))
         }
     }
 
@@ -1401,7 +1401,7 @@ private fun CenterArenaReferenceLayout(
                                 ) {
                                     Text("ارمِ النرد", fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
                                 }
-                            } else if (activePlayer.type == PlayerType.AI) {
+                            } else if (activePlayer.isBot) {
                                 Text(
                                     text = "يفكر الذكاء الاصطناعي...",
                                     color = BankColors.TextSecondary,

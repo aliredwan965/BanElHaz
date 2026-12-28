@@ -28,7 +28,15 @@ class LocalStorage(context: Context) {
 
     fun loadGame(): GameState? {
         val raw = prefs.getString(KEY_SAVED_GAME, null) ?: return null
-        return runCatching { json.decodeFromString<GameState>(raw) }.getOrNull()
+        val loaded = runCatching { json.decodeFromString<GameState>(raw) }.getOrNull() ?: return null
+        val normalizedPlayers = loaded.players.map { p ->
+            val ai = p.isAi || p.type == com.bankelhazz.model.PlayerType.AI
+            p.copy(
+                isAi = ai,
+                type = if (ai) com.bankelhazz.model.PlayerType.AI else com.bankelhazz.model.PlayerType.HUMAN
+            )
+        }
+        return loaded.copy(players = normalizedPlayers)
     }
 
     fun hasSavedGame(): Boolean {
@@ -53,7 +61,7 @@ class LocalStorage(context: Context) {
 
     companion object {
         private const val PREFS_NAME = "bank_el_hazz_storage"
-        private const val KEY_SAVED_GAME = "saved_game_state_v2_cw"
+        private const val KEY_SAVED_GAME = "saved_game_state_v3_vm"
         private const val KEY_SETTINGS = "game_settings_v1"
     }
 }
