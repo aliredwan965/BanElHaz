@@ -28,7 +28,6 @@ import com.bankelhazz.model.GameSettings
 import com.bankelhazz.model.GameState
 import com.bankelhazz.model.PendingAction
 import com.bankelhazz.model.PlayerSetupConfig
-import com.bankelhazz.model.PlayerType
 import com.bankelhazz.model.Tile
 import com.bankelhazz.model.TurnPhase
 import com.bankelhazz.ui.BuyPropertyModal
@@ -54,6 +53,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private enum class AppScreen { MENU, SETUP, GAME }
+
+private const val STEP_GLIDE_MS = 420L
+private const val STEP_PAUSE_MS = 120L
+private const val POST_LANDING_PAUSE_MS = 500L
+private const val AI_TURN_START_DELAY_MS = 700L
+private const val AI_CARD_READ_DELAY_MS = 1500L
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -102,6 +107,13 @@ private fun BankElHazzApp() {
     var showRules by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
 
+    fun resetTransientUiFlags() {
+        isDiceRolling = false
+        isAnimatingMove = false
+        inspectedTile = null
+        showManageAssets = false
+    }
+
     // Sync audio & haptics settings
     LaunchedEffect(settings.soundEnabled, settings.hapticsEnabled) {
         sound.enabled = settings.soundEnabled
@@ -121,30 +133,36 @@ private fun BankElHazzApp() {
         }
     }
 
-    fun animateMoveAndResolve(baseState: GameState, plan: MovePlan) {
-        scope.launch {
-            isDiceRolling = true
-            isAnimatingMove = true
+    /**
+     * Smooth, slower step-by-step car movement coroutine (~420ms glide + ~120ms pause per tile,
+     * followed by ~500ms landing pause before opening any Buy/Rent/Card modal).
+     * Always resets isDiceRolling & isAnimatingMove in finally so turns can never stall.
+     */
+    suspend fun animateMoveAndResolve(baseState: GameState, plan: MovePlan): GameState {
+        isDiceRolling = true
+        isAnimatingMove = true
+        return try {
             sound.playDiceRoll()
             haptics.dice()
-            delay(380L)
+            delay(420L)
             isDiceRolling = false
 
             var cur = baseState
             gameState = cur
 
             for (stepTileIndex in plan.steps) {
-                delay(130L)
                 cur = GameEngine.stepPlayerToken(cur, stepTileIndex)
                 gameState = cur
                 sound.playStep()
                 haptics.step()
+                delay(STEP_GLIDE_MS + STEP_PAUSE_MS)
             }
 
-            delay(120L)
+            // Brief pause so players clearly see where the car stopped before modals appear
+            delay(POST_LANDING_PAUSE_MS)
+
             val resolved = GameEngine.resolveLanding(cur, passedStart = plan.passedStart)
             gameState = resolved
-            isAnimatingMove = false
 
             when (resolved.pendingAction) {
                 is PendingAction.CardDrawn, PendingAction.ChooseCardDeck -> sound.playCard()
@@ -154,12 +172,16 @@ private fun BankElHazzApp() {
                 }
                 else -> Unit
             }
+            resolved
+        } finally {
+            isDiceRolling = false
+            isAnimatingMove = false
         }
     }
 
-    fun triggerRoll() {
+    fun triggerHumanRoll() {
         val st = gameState ?: return
-        if (isAnimatingMove || isDiceRolling) return
+        if (isAnimatingMove || isDiceRolling || st.currentPlayer.isBot) return
         val outcome = GameEngine.rollDice(st)
         val plan = outcome.movePlan
         if (plan == null) {
@@ -171,98 +193,171 @@ private fun BankElHazzApp() {
             haptics.important()
             gameState = outcome.state
         } else {
-            animateMoveAndResolve(outcome.state, plan)
+            scope.launch {
+                animateMoveAndResolve(outcome.state, plan)
+            }
         }
     }
 
-    fun triggerJailWaitOrRoll() {
+    fun triggerHumanJailWaitOrRoll() {
         val st = gameState ?: return
+        if (isAnimatingMove || isDiceRolling || st.currentPlayer.isBot) return
         val outcome = GameEngine.tryJailWaitOrRoll(st)
         val plan = outcome.movePlan
         if (plan != null && plan.steps.isNotEmpty()) {
-            animateMoveAndResolve(outcome.state, plan)
+            scope.launch {
+                animateMoveAndResolve(outcome.state, plan)
+            }
         } else {
             sound.playPenalty()
             gameState = outcome.state
         }
     }
 
-    // AI Turn Orchestrator
+    // ==================== RELIABLE AUTOMATED AI TURN LOOP ====================
+    // Keyed on (currentScreen, currentPlayerIndex, turnCounter) so every AI turn,
+    // AI extra-turn (doubles), and AI -> AI transition is guaranteed to execute
+    // from start to end without waiting for any human tap or getting silently dropped.
     LaunchedEffect(
         currentScreen,
         gameState?.currentPlayerIndex,
-        gameState?.phase,
-        gameState?.pendingAction,
-        isAnimatingMove,
-        isDiceRolling
+        gameState?.turnCounter
     ) {
         if (currentScreen != AppScreen.GAME) return@LaunchedEffect
-        val st = gameState ?: return@LaunchedEffect
-        if (st.winnerId != null || isAnimatingMove || isDiceRolling) return@LaunchedEffect
-        if (st.currentPlayer.type != PlayerType.AI) return@LaunchedEffect
+        val initial = gameState ?: return@LaunchedEffect
+        if (initial.winnerId != null || !initial.currentPlayer.isBot) return@LaunchedEffect
 
-        val player = st.currentPlayer
-        when (val pending = st.pendingAction) {
-            PendingAction.JailOptions -> {
-                delay(550L)
-                when {
-                    player.jailPardonCards > 0 -> {
-                        sound.playCoin()
-                        gameState = GameEngine.useJailPardonCard(st)
+        val aiPlayerIndex = initial.currentPlayerIndex
+        val aiTurnCounter = initial.turnCounter
+
+        // Clear any stray modal/flags and pause ~700ms so user clearly sees turn switch
+        isDiceRolling = false
+        isAnimatingMove = false
+        delay(AI_TURN_START_DELAY_MS)
+
+        var safetySteps = 0
+        while (safetySteps < 30) {
+            safetySteps++
+            val st = gameState ?: break
+            if (currentScreen != AppScreen.GAME) break
+            if (st.winnerId != null || st.phase == TurnPhase.GAME_OVER) break
+            if (st.currentPlayerIndex != aiPlayerIndex || st.turnCounter != aiTurnCounter) break
+            if (!st.currentPlayer.isBot) break
+
+            val player = st.currentPlayer
+
+            when (val pending = st.pendingAction) {
+                PendingAction.JailOptions -> {
+                    when {
+                        player.jailPardonCards > 0 -> {
+                            sound.playCoin()
+                            gameState = GameEngine.useJailPardonCard(st)
+                            delay(500L)
+                        }
+                        player.cash >= BoardData.JAIL_FINE -> {
+                            sound.playCoin()
+                            gameState = GameEngine.payJailFine(st)
+                            delay(500L)
+                        }
+                        else -> {
+                            val outcome = GameEngine.tryJailWaitOrRoll(st)
+                            val plan = outcome.movePlan
+                            if (plan != null && plan.steps.isNotEmpty()) {
+                                animateMoveAndResolve(outcome.state, plan)
+                            } else {
+                                sound.playPenalty()
+                                gameState = outcome.state
+                                delay(550L)
+                            }
+                        }
                     }
-                    player.cash >= 250 -> {
-                        sound.playCoin()
-                        gameState = GameEngine.payJailFine(st)
-                    }
-                    else -> triggerJailWaitOrRoll()
                 }
-            }
 
-            is PendingAction.BuyProperty -> {
-                delay(550L)
-                if (GameEngine.shouldAiBuyProperty(st, pending.tileIndex)) {
-                    sound.playCoin()
-                    gameState = GameEngine.buyPendingProperty(st)
-                } else {
-                    gameState = GameEngine.skipPendingProperty(st)
+                is PendingAction.BuyProperty -> {
+                    delay(450L)
+                    if (GameEngine.shouldAiBuyProperty(st, pending.tileIndex)) {
+                        sound.playCoin()
+                        gameState = GameEngine.buyPendingProperty(st)
+                    } else {
+                        gameState = GameEngine.skipPendingProperty(st)
+                    }
+                    delay(400L)
                 }
-            }
 
-            PendingAction.ChooseCardDeck -> {
-                delay(500L)
-                sound.playCard()
-                gameState = GameEngine.chooseCardDeck(st, CardDeckType.LUCK)
-            }
+                PendingAction.ChooseCardDeck -> {
+                    delay(500L)
+                    sound.playCard()
+                    gameState = GameEngine.chooseCardDeck(st, CardDeckType.LUCK)
+                }
 
-            is PendingAction.CardDrawn -> {
-                delay(950L)
-                gameState = GameEngine.executePendingCard(st)
-            }
-
-            is PendingAction.InfoNotice -> {
-                delay(800L)
-                gameState = GameEngine.dismissInfoNotice(st)
-            }
-
-            is PendingAction.DebtResolution -> {
-                delay(600L)
-                gameState = GameEngine.resolveAiDebt(st)
-            }
-
-            is PendingAction.GameOver -> Unit
-
-            PendingAction.None -> {
-                when (st.phase) {
-                    TurnPhase.WAITING_FOR_ROLL -> {
-                        delay(520L)
-                        triggerRoll()
+                is PendingAction.CardDrawn -> {
+                    // Display the drawn card clearly (~1.5s) then apply & auto-dismiss
+                    delay(AI_CARD_READ_DELAY_MS)
+                    val prevPos = player.position
+                    val afterCard = GameEngine.executePendingCard(st)
+                    gameState = afterCard
+                    val newPos = afterCard.players.firstOrNull { it.id == player.id }?.position ?: prevPos
+                    if (newPos != prevPos) {
+                        sound.playStep()
+                        delay(550L)
+                    } else {
+                        delay(350L)
                     }
-                    TurnPhase.POST_ACTION -> {
-                        delay(520L)
-                        val managed = GameEngine.performAiPostActionManagement(st)
-                        gameState = GameEngine.endTurn(managed)
+                }
+
+                is PendingAction.InfoNotice -> {
+                    delay(900L)
+                    gameState = GameEngine.dismissInfoNotice(st)
+                    delay(250L)
+                }
+
+                is PendingAction.DebtResolution -> {
+                    delay(550L)
+                    sound.playPenalty()
+                    gameState = GameEngine.resolveAiDebt(st)
+                    delay(450L)
+                }
+
+                is PendingAction.GameOver -> break
+
+                PendingAction.None -> {
+                    when (st.phase) {
+                        TurnPhase.WAITING_FOR_ROLL -> {
+                            val outcome = GameEngine.rollDice(st)
+                            val plan = outcome.movePlan
+                            if (plan == null) {
+                                gameState = outcome.state
+                                delay(400L)
+                            } else if (plan.sentToJailForTriples) {
+                                sound.playPenalty()
+                                haptics.important()
+                                gameState = outcome.state
+                                delay(600L)
+                            } else {
+                                animateMoveAndResolve(outcome.state, plan)
+                            }
+                        }
+
+                        TurnPhase.POST_ACTION -> {
+                            delay(480L)
+                            val managed = GameEngine.performAiPostActionManagement(st)
+                            if (managed != st) {
+                                sound.playBuild()
+                                gameState = managed
+                                delay(450L)
+                            }
+                            gameState = GameEngine.endTurn(managed)
+                            // Turn finished (or extra turn incremented turnCounter) -> exit loop
+                            break
+                        }
+
+                        TurnPhase.MOVING, TurnPhase.RESOLVING_TILE -> {
+                            // Safety recovery so AI can never stall on a transient phase
+                            gameState = st.copy(phase = TurnPhase.POST_ACTION)
+                        }
+
+                        TurnPhase.GAME_OVER -> break
                     }
-                    else -> Unit
                 }
             }
         }
@@ -276,10 +371,12 @@ private fun BankElHazzApp() {
                 settings = settings,
                 onNewGame = {
                     haptics.tap()
+                    resetTransientUiFlags()
                     currentScreen = AppScreen.SETUP
                 },
                 onResumeGame = {
                     haptics.tap()
+                    resetTransientUiFlags()
                     val loaded = storage.loadGame()
                     if (loaded != null) {
                         gameState = GameEngine.prepareTurn(loaded)
@@ -307,6 +404,7 @@ private fun BankElHazzApp() {
                 },
                 onStartGame = { configs, newSettings ->
                     haptics.important()
+                    resetTransientUiFlags()
                     settings = newSettings
                     storage.saveSettings(newSettings)
                     lastConfigs = configs
@@ -327,11 +425,15 @@ private fun BankElHazzApp() {
                     isDiceRolling = isDiceRolling,
                     onRollDice = {
                         haptics.tap()
-                        triggerRoll()
+                        triggerHumanRoll()
                     },
                     onEndTurn = {
-                        haptics.tap()
-                        gameState = GameEngine.endTurn(st)
+                        if (!st.currentPlayer.isBot && !isAnimatingMove && !isDiceRolling) {
+                            haptics.tap()
+                            isDiceRolling = false
+                            isAnimatingMove = false
+                            gameState = GameEngine.endTurn(st)
+                        }
                     },
                     onTileClick = { tile ->
                         haptics.tap()
@@ -351,8 +453,8 @@ private fun BankElHazzApp() {
                     }
                 )
 
-                // Human-driven PendingAction modals (and CardDrawn/GameOver visible for all)
-                val isHuman = st.currentPlayer.type == PlayerType.HUMAN
+                // Human-driven PendingAction modals (CardDrawn & GameOver visible for all; AI cards auto-dismiss)
+                val isHuman = !st.currentPlayer.isBot
                 when (val pending = st.pendingAction) {
                     is PendingAction.BuyProperty -> if (isHuman) {
                         BuyPropertyModal(
@@ -373,6 +475,7 @@ private fun BankElHazzApp() {
                     is PendingAction.CardDrawn -> {
                         CardDrawnModal(
                             card = pending.card,
+                            isAiTurn = !isHuman,
                             onExecute = {
                                 if (isHuman) {
                                     haptics.tap()
@@ -407,7 +510,7 @@ private fun BankElHazzApp() {
                             },
                             onWaitOrRoll = {
                                 haptics.tap()
-                                triggerJailWaitOrRoll()
+                                triggerHumanJailWaitOrRoll()
                             }
                         )
                     }
@@ -457,8 +560,11 @@ private fun BankElHazzApp() {
                             state = st,
                             onPlayAgain = {
                                 haptics.important()
+                                resetTransientUiFlags()
                                 val replayConfigs = lastConfigs.ifEmpty {
-                                    st.players.map { PlayerSetupConfig(it.name, it.type, it.tokenStyle) }
+                                    st.players.map {
+                                        PlayerSetupConfig(it.name, it.type, it.tokenStyle, it.isBot)
+                                    }
                                 }
                                 val fresh = GameEngine.createNewGame(replayConfigs, st.settings)
                                 gameState = fresh
@@ -467,6 +573,7 @@ private fun BankElHazzApp() {
                             },
                             onMainMenu = {
                                 haptics.tap()
+                                resetTransientUiFlags()
                                 storage.clearSavedGame()
                                 savedGamePreview = null
                                 currentScreen = AppScreen.MENU
@@ -557,6 +664,7 @@ private fun BankElHazzApp() {
                     storage.saveGame(it)
                     savedGamePreview = it
                 }
+                resetTransientUiFlags()
                 showSettings = false
                 currentScreen = AppScreen.MENU
             },

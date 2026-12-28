@@ -147,12 +147,12 @@ enum class PlayerType(val arabicName: String) {
 
 @Serializable
 enum class TokenStyle(val arabicName: String, val hexColor: Long, val symbol: String) {
-    GOLD_CROWN("التاج الذهبي", 0xFFF59E0B, "♛"),
-    EMERALD_STAR("النجمة الزمردية", 0xFF10B981, "★"),
-    RUBY_DIAMOND("الماسة الياقوتية", 0xFFEF4444, "◆"),
-    SAPPHIRE_SHIELD("الدرع اللازوردي", 0xFF3B82F6, "▲"),
-    AMETHYST_CREST("الوسام البنفسجي", 0xFFA855F7, "✦"),
-    CYAN_COMPASS("البوصلة الفيروزية", 0xFF06B6D4, "◉")
+    GOLD_CROWN("السيارة الذهبية", 0xFFF59E0B, "♛"),
+    CYAN_COMPASS("السيارة الفيروزية", 0xFF06B6D4, "◉"),
+    RUBY_DIAMOND("السيارة المرجانية", 0xFFEF4444, "◆"),
+    EMERALD_STAR("السيارة الزمردية", 0xFF10B981, "★"),
+    SAPPHIRE_SHIELD("السيارة الزرقاء", 0xFF3B82F6, "▲"),
+    AMETHYST_CREST("السيارة البنفسجية", 0xFFA855F7, "✦")
 }
 
 @Serializable
@@ -160,6 +160,7 @@ data class Player(
     val id: Int,
     val name: String,
     val type: PlayerType,
+    val isAi: Boolean = (type == PlayerType.AI),
     val tokenStyle: TokenStyle,
     val cash: Int,
     val position: Int = 0,
@@ -169,7 +170,10 @@ data class Player(
     val skipNextTurn: Boolean = false,
     val isBankrupt: Boolean = false,
     val freeGasVisit: Boolean = false
-)
+) {
+    val isBot: Boolean
+        get() = isAi || type == PlayerType.AI
+}
 
 @Serializable
 enum class CardDeckType(val arabicName: String) {
@@ -288,7 +292,8 @@ sealed class PendingAction {
 data class PlayerSetupConfig(
     val name: String,
     val type: PlayerType,
-    val tokenStyle: TokenStyle
+    val tokenStyle: TokenStyle,
+    val isAi: Boolean = (type == PlayerType.AI)
 )
 
 @Serializable
@@ -297,6 +302,7 @@ data class GameState(
     val properties: Map<Int, PropertyState>,
     val currentPlayerIndex: Int = 0,
     val turnNumber: Int = 1,
+    val turnCounter: Int = 0,
     val phase: TurnPhase = TurnPhase.WAITING_FOR_ROLL,
     val lastDiceValues: List<Int> = listOf(1, 1),
     val consecutiveDoubles: Int = 0,

@@ -1,6 +1,9 @@
 package com.bankelhazz.ui
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.slideInHorizontally
@@ -52,7 +55,9 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -92,7 +97,9 @@ import com.bankelhazz.ui.components.AnimatedLuxuryDice
 import com.bankelhazz.ui.components.ArabFlagBadge
 import com.bankelhazz.ui.components.BankElHazzEmblem
 import com.bankelhazz.ui.components.BuildingTierBadge
+import com.bankelhazz.ui.components.CuteCarToken
 import com.bankelhazz.ui.theme.BankColors
+import kotlinx.coroutines.delay
 
 private enum class TileEdge { BOTTOM, RIGHT, TOP, LEFT, CORNER }
 
@@ -223,7 +230,6 @@ private fun LuxuryClockwiseBoard(
                     tileH = tileH
                 )
 
-                val playersHere = state.players.filter { !it.isBankrupt && it.position == tile.index }
                 val propState = state.properties[tile.index]
                 val owner = propState?.ownerId?.let { id -> state.players.firstOrNull { it.id == id } }
                 val isHighlighted = state.highlightedTileIndex == tile.index
@@ -241,7 +247,6 @@ private fun LuxuryClockwiseBoard(
                         buildingTier = propState?.buildingTier ?: BuildingTier.NONE,
                         isMortgaged = propState?.isMortgaged == true,
                         isHighlighted = isHighlighted,
-                        playersHere = playersHere,
                         clubPot = if (tile.type == TileType.CLUB && state.settings.clubFinesPotEnabled) state.clubFinesPot else 0,
                         onClick = { onTileClick(tile) }
                     )
@@ -266,7 +271,123 @@ private fun LuxuryClockwiseBoard(
                     onToggleLog = onToggleLog
                 )
             }
+
+            // Smooth Animated Cute Car Tokens Overlay (420ms EaseInOut glide + rotation + landing bounce)
+            val activePlayers = state.players.filter { !it.isBankrupt }
+            // Draw active player's car last so it always sits cleanly on top
+            val orderedCars = activePlayers.sortedBy { if (it.id == state.currentPlayer.id) 1 else 0 }
+            val carSize = 27.dp
+
+            orderedCars.forEach { player ->
+                val tilePlacement = clockwiseTilePlacement(
+                    index = player.position,
+                    boardW = boardW,
+                    boardH = boardH,
+                    cornerW = cornerW,
+                    cornerH = cornerH,
+                    tileW = tileW,
+                    tileH = tileH
+                )
+
+                val sameTilePeers = activePlayers.filter { it.position == player.position }.sortedBy { it.id }
+                val peerIdx = sameTilePeers.indexOfFirst { it.id == player.id }.coerceAtLeast(0)
+                val (slotDx, slotDy) = carSlotOffset(peerIdx, sameTilePeers.size)
+
+                val targetX = tilePlacement.x + (tilePlacement.w - carSize) / 2f + slotDx
+                val targetY = tilePlacement.y + (tilePlacement.h - carSize) / 2f + slotDy
+
+                AnimatedBoardCar(
+                    player = player,
+                    isActivePlayer = player.id == state.currentPlayer.id && state.winnerId == null,
+                    targetX = targetX,
+                    targetY = targetY,
+                    carSize = carSize
+                )
+            }
         }
+    }
+}
+
+private fun carHeadingForTile(tileIndex: Int): Float = when (tileIndex) {
+    in 0..6 -> 0f     // UP along Left Column
+    in 7..16 -> 90f   // RIGHT along Top Row
+    in 17..23 -> 180f // DOWN along Right Column
+    else -> 270f      // LEFT along Bottom Row (24..33)
+}
+
+private fun carSlotOffset(slotIndex: Int, totalInTile: Int): Pair<Dp, Dp> = when (totalInTile) {
+    1 -> 0.dp to 0.dp
+    2 -> if (slotIndex == 0) (-9.dp to -4.dp) else (9.dp to 4.dp)
+    3 -> when (slotIndex) {
+        0 -> (-9.dp to -6.dp)
+        1 -> (9.dp to -6.dp)
+        else -> (0.dp to 7.dp)
+    }
+    else -> when (slotIndex % 4) {
+        0 -> (-9.dp to -6.dp)
+        1 -> (9.dp to -6.dp)
+        2 -> (-9.dp to 6.dp)
+        else -> (9.dp to 6.dp)
+    }
+}
+
+@Composable
+private fun AnimatedBoardCar(
+    player: Player,
+    isActivePlayer: Boolean,
+    targetX: Dp,
+    targetY: Dp,
+    carSize: Dp
+) {
+    val animX by animateDpAsState(
+        targetValue = targetX,
+        animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing),
+        label = "car_x_${player.id}"
+    )
+    val animY by animateDpAsState(
+        targetValue = targetY,
+        animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing),
+        label = "car_y_${player.id}"
+    )
+
+    // Continuous shortest-path heading angle so crossing 270° -> 0° rotates smoothly +90°
+    val desiredHeading = carHeadingForTile(player.position)
+    var continuousHeading by remember(player.id) { mutableFloatStateOf(desiredHeading) }
+    LaunchedEffect(desiredHeading) {
+        val currentMod = ((continuousHeading % 360f) + 360f) % 360f
+        val delta = ((desiredHeading - currentMod + 540f) % 360f) - 180f
+        continuousHeading += delta
+    }
+    val animRotation by animateFloatAsState(
+        targetValue = continuousHeading,
+        animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing),
+        label = "car_rot_${player.id}"
+    )
+
+    // Subtle bounce/scale on tile landing
+    val bounceScale = remember(player.id) { Animatable(1f) }
+    var lastPos by remember(player.id) { mutableStateOf(player.position) }
+    LaunchedEffect(player.position) {
+        if (player.position != lastPos) {
+            lastPos = player.position
+            delay(300L)
+            bounceScale.animateTo(1.18f, animationSpec = tween(110, easing = FastOutSlowInEasing))
+            bounceScale.animateTo(1.0f, animationSpec = tween(130, easing = FastOutSlowInEasing))
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .offset(x = animX, y = animY)
+            .size(carSize)
+    ) {
+        CuteCarToken(
+            carColor = Color(player.tokenStyle.hexColor),
+            isActivePlayer = isActivePlayer,
+            rotationDegrees = animRotation,
+            bounceScale = bounceScale.value,
+            size = carSize
+        )
     }
 }
 
@@ -337,7 +458,6 @@ private fun ReferenceStyledTile(
     buildingTier: BuildingTier,
     isMortgaged: Boolean,
     isHighlighted: Boolean,
-    playersHere: List<Player>,
     clubPot: Int,
     onClick: () -> Unit
 ) {
@@ -396,35 +516,6 @@ private fun ReferenceStyledTile(
                     .background(Color(owner.tokenStyle.hexColor))
                     .border(1.dp, Color.White, CircleShape)
             )
-        }
-
-        // Active players' tokens standing on this tile
-        if (playersHere.isNotEmpty()) {
-            Row(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy((-3).dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                playersHere.forEach { p ->
-                    Box(
-                        modifier = Modifier
-                            .size(16.dp)
-                            .clip(CircleShape)
-                            .background(Color(p.tokenStyle.hexColor))
-                            .border(1.5.dp, Color(0xFF121417), CircleShape),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = p.tokenStyle.symbol,
-                            color = Color(0xFF121417),
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.ExtraBold
-                        )
-                    }
-                }
-            }
         }
     }
 }
@@ -1050,7 +1141,7 @@ private fun CenterArenaReferenceLayout(
     onToggleLog: () -> Unit
 ) {
     val activePlayer = state.currentPlayer
-    val isHumanTurn = activePlayer.type == PlayerType.HUMAN && state.winnerId == null
+    val isHumanTurn = !activePlayer.isBot && state.winnerId == null
     val canRollNow = isHumanTurn && state.phase == TurnPhase.WAITING_FOR_ROLL && state.pendingAction == PendingAction.None && !isDiceRolling
     val canEndNow = isHumanTurn && state.phase == TurnPhase.POST_ACTION && state.pendingAction == PendingAction.None
 

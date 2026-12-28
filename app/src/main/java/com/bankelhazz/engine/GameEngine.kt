@@ -14,6 +14,7 @@ import com.bankelhazz.model.LogEntry
 import com.bankelhazz.model.PendingAction
 import com.bankelhazz.model.Player
 import com.bankelhazz.model.PlayerSetupConfig
+import com.bankelhazz.model.PlayerType
 import com.bankelhazz.model.PropertyState
 import com.bankelhazz.model.Tile
 import com.bankelhazz.model.TileType
@@ -49,10 +50,12 @@ object GameEngine {
         require(playerConfigs.size in 2..4) { "عدد اللاعبين يجب أن يكون بين 2 و 4" }
 
         val players = playerConfigs.mapIndexed { index, config ->
+            val aiFlag = config.isAi || config.type == PlayerType.AI
             Player(
                 id = index,
                 name = config.name.trim().ifEmpty { "لاعب ${index + 1}" },
-                type = config.type,
+                type = if (aiFlag) PlayerType.AI else PlayerType.HUMAN,
+                isAi = aiFlag,
                 tokenStyle = config.tokenStyle,
                 cash = settings.startingCash,
                 position = BoardData.START_INDEX
@@ -70,6 +73,7 @@ object GameEngine {
             properties = properties,
             currentPlayerIndex = 0,
             turnNumber = 1,
+            turnCounter = 1,
             phase = TurnPhase.WAITING_FOR_ROLL,
             lastDiceValues = initialDice,
             consecutiveDoubles = 0,
@@ -91,27 +95,38 @@ object GameEngine {
     }
 
     /**
-     * Prepares the start of the active player's turn (handles skip-turn and jail prompt).
+     * Prepares the start of the active player's turn (handles skip-turn, jail prompt,
+     * and recovery from any interrupted transient phase on resume).
      */
     fun prepareTurn(state: GameState): GameState {
         if (state.phase == TurnPhase.GAME_OVER || state.winnerId != null) return state
-        val player = state.currentPlayer
+
+        // Recover safely if a saved game was interrupted mid-animation
+        val recovered = if ((state.phase == TurnPhase.MOVING || state.phase == TurnPhase.RESOLVING_TILE) &&
+            state.pendingAction == PendingAction.None
+        ) {
+            state.copy(phase = TurnPhase.POST_ACTION)
+        } else {
+            state
+        }
+
+        val player = recovered.currentPlayer
 
         if (player.isBankrupt) {
-            return advanceToNextPlayer(state)
+            return advanceToNextPlayer(recovered)
         }
 
         if (player.skipNextTurn) {
-            val updated = state.updatePlayer(player.id) { it.copy(skipNextTurn = false) }
+            val updated = recovered.updatePlayer(player.id) { it.copy(skipNextTurn = false) }
                 .appendLog("${player.name} يفوّت هذا الدور بسبب قرار المحاكمة.", 0xFFEF4444)
             return advanceToNextPlayer(updated)
         }
 
-        if (player.inJail && state.pendingAction == PendingAction.None && state.phase == TurnPhase.WAITING_FOR_ROLL) {
-            return state.copy(pendingAction = PendingAction.JailOptions)
+        if (player.inJail && recovered.pendingAction == PendingAction.None && recovered.phase == TurnPhase.WAITING_FOR_ROLL) {
+            return recovered.copy(pendingAction = PendingAction.JailOptions)
         }
 
-        return state
+        return recovered
     }
 
     /**
@@ -961,6 +976,7 @@ object GameEngine {
         val player = checked.currentPlayer
         if (checked.hasExtraTurn && !player.inJail && !player.isBankrupt) {
             return checked.copy(
+                turnCounter = checked.turnCounter + 1,
                 hasExtraTurn = false,
                 phase = TurnPhase.WAITING_FOR_ROLL
             )
@@ -990,6 +1006,7 @@ object GameEngine {
         val nextState = checked.copy(
             currentPlayerIndex = nextIndex,
             turnNumber = nextTurnNumber,
+            turnCounter = checked.turnCounter + 1,
             phase = TurnPhase.WAITING_FOR_ROLL,
             consecutiveDoubles = 0,
             hasExtraTurn = false,
@@ -1107,7 +1124,7 @@ object GameEngine {
             others.isNotEmpty() && others.all { state.properties[it.index]?.ownerId == player.id }
         } == true
 
-        val reserveNeeded = if (isLuxor || completesGroup) 50 else 150
+        val reserveNeeded = if (isLuxor || completesGroup) 100 else 200
         return (player.cash - tile.price) >= reserveNeeded
     }
 

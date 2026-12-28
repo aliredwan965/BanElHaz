@@ -75,7 +75,7 @@ fun PropertyDeedModal(
     val prop = state.properties[tile.index]
     val owner = prop?.ownerId?.let { id -> state.players.firstOrNull { it.id == id } }
     val currentPlayer = state.currentPlayer
-    val canManage = owner?.id == currentPlayer.id && currentPlayer.type == PlayerType.HUMAN && state.winnerId == null
+    val canManage = owner?.id == currentPlayer.id && !currentPlayer.isBot && state.winnerId == null
     val groupColor = tile.colorGroup?.let { Color(it.hexColor) } ?: BankColors.Gold
 
     Dialog(onDismissRequest = onDismiss) {
@@ -465,6 +465,7 @@ fun BuyPropertyModal(
 @Composable
 fun CardDrawnModal(
     card: GameCard,
+    isAiTurn: Boolean = false,
     onExecute: () -> Unit
 ) {
     val isLuck = card.deck == CardDeckType.LUCK
@@ -533,16 +534,25 @@ fun CardDrawnModal(
                 )
             }
 
-            Button(
-                onClick = onExecute,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(10.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = accent,
-                    contentColor = if (isLuck) BankColors.Background else Color.White
+            if (isAiTurn) {
+                Text(
+                    text = "جارٍ تنفيذ البطاقة تلقائياً...",
+                    color = BankColors.GoldLight,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
                 )
-            ) {
-                Text("تنفيذ البطاقة", fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
+            } else {
+                Button(
+                    onClick = onExecute,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = accent,
+                        contentColor = if (isLuck) BankColors.Background else Color.White
+                    )
+                ) {
+                    Text("تنفيذ البطاقة", fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
+                }
             }
         }
     }

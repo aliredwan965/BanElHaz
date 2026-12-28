@@ -210,4 +210,74 @@ class GameEngineTest {
         assertNotNull(drawn)
         assertEquals(CardDeckType.LUCK, drawn?.card?.deck)
     }
+
+    @Test
+    fun isAiFlagPropagatesAndHumanToAiToHumanTransitionsWork() {
+        var state = GameEngine.createNewGame(
+            twoPlayers(),
+            GameSettings(diceMode = DiceMode.ONE_DIE)
+        )
+        assertFalse(state.players[0].isAi)
+        assertTrue(state.players[1].isAi)
+        assertTrue(state.players[1].isBot)
+
+        // Human turn 1 -> moves to القدس (1), skips, ends turn -> AI's turn!
+        val humanRoll = GameEngine.rollDice(state, forcedValues = listOf(1))
+        state = GameEngine.stepPlayerToken(humanRoll.state, 1)
+        state = GameEngine.resolveLanding(state, passedStart = false)
+        state = GameEngine.skipPendingProperty(state)
+        val prevCounter = state.turnCounter
+        state = GameEngine.endTurn(state)
+
+        assertEquals(1, state.currentPlayerIndex)
+        assertTrue(state.currentPlayer.isBot)
+        assertTrue(state.turnCounter > prevCounter)
+
+        // AI turn -> rolls 2 (غزة), buys automatically (1500 - 250 = 1250 >= 200), ends turn -> back to Human!
+        val aiRoll = GameEngine.rollDice(state, forcedValues = listOf(2))
+        state = GameEngine.stepPlayerToken(aiRoll.state, 2)
+        state = GameEngine.resolveLanding(state, passedStart = false)
+        assertTrue(state.pendingAction is PendingAction.BuyProperty)
+        assertTrue(GameEngine.shouldAiBuyProperty(state, 2))
+        state = GameEngine.buyPendingProperty(state)
+        assertEquals(1, state.properties[2]?.ownerId)
+
+        val aiManaged = GameEngine.performAiPostActionManagement(state)
+        val afterAi = GameEngine.endTurn(aiManaged)
+        assertEquals(0, afterAi.currentPlayerIndex)
+        assertFalse(afterAi.currentPlayer.isBot)
+    }
+
+    @Test
+    fun aiToAiTransitionsAndDoublesExtraTurnIncrementTurnCounter() {
+        val twoAis = listOf(
+            PlayerSetupConfig("نبيه (AI)", PlayerType.AI, TokenStyle.GOLD_CROWN, isAi = true),
+            PlayerSetupConfig("سلمى (AI)", PlayerType.AI, TokenStyle.CYAN_COMPASS, isAi = true)
+        )
+        var state = GameEngine.createNewGame(twoAis, GameSettings(diceMode = DiceMode.TWO_DICE))
+        assertTrue(state.currentPlayer.isAi)
+
+        // AI 0 rolls doubles (1 + 1 = 2 -> غزة)
+        val roll1 = GameEngine.rollDice(state, forcedValues = listOf(1, 1))
+        assertTrue(roll1.state.hasExtraTurn)
+        state = GameEngine.stepPlayerToken(roll1.state, 2)
+        state = GameEngine.resolveLanding(state, passedStart = false)
+        state = GameEngine.buyPendingProperty(state)
+        val counterBeforeExtra = state.turnCounter
+        state = GameEngine.endTurn(state)
+
+        // Still AI 0 because of doubles, but turnCounter strictly incremented so LaunchedEffect re-fires!
+        assertEquals(0, state.currentPlayerIndex)
+        assertTrue(state.turnCounter > counterBeforeExtra)
+
+        // AI 0 rolls non-doubles (2 + 3 = 5 -> 7 نادي الحظ) -> hands turn to AI 1
+        val roll2 = GameEngine.rollDice(state, forcedValues = listOf(2, 3))
+        state = GameEngine.stepPlayerToken(roll2.state, 7)
+        state = GameEngine.resolveLanding(state, passedStart = false)
+        state = GameEngine.endTurn(state)
+
+        assertEquals(1, state.currentPlayerIndex)
+        assertTrue(state.currentPlayer.isAi)
+        assertEquals("سلمى (AI)", state.currentPlayer.name)
+    }
 }

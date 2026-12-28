@@ -53,6 +53,7 @@ import com.bankelhazz.model.PlayerSetupConfig
 import com.bankelhazz.model.PlayerType
 import com.bankelhazz.model.TokenStyle
 import com.bankelhazz.model.WinCondition
+import com.bankelhazz.ui.components.CuteCarToken
 import com.bankelhazz.ui.theme.BankColors
 
 @Composable
@@ -70,9 +71,9 @@ fun SetupScreen(
     val playerTokens = remember {
         mutableStateListOf(
             TokenStyle.GOLD_CROWN,
-            TokenStyle.EMERALD_STAR,
+            TokenStyle.CYAN_COMPASS,
             TokenStyle.RUBY_DIAMOND,
-            TokenStyle.SAPPHIRE_SHIELD
+            TokenStyle.EMERALD_STAR
         )
     }
 
@@ -122,7 +123,8 @@ fun SetupScreen(
                         PlayerSetupConfig(
                             name = playerNames[idx].trim().ifEmpty { defaultNames[idx] },
                             type = playerTypes[idx],
-                            tokenStyle = playerTokens[idx]
+                            tokenStyle = playerTokens[idx],
+                            isAi = (playerTypes[idx] == PlayerType.AI)
                         )
                     }
                     val finalSettings = initialSettings.copy(
@@ -375,21 +377,21 @@ private fun PlayerConfigRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // Tap-to-change token badge
+        // Tap-to-change car color badge
         Box(
             modifier = Modifier
-                .size(34.dp)
+                .size(36.dp)
                 .clip(CircleShape)
-                .background(Color(token.hexColor).copy(alpha = 0.22f))
+                .background(Color(token.hexColor).copy(alpha = 0.18f))
                 .border(1.5.dp, Color(token.hexColor), CircleShape)
                 .clickable(onClick = onCycleToken),
             contentAlignment = Alignment.Center
         ) {
-            Text(
-                text = token.symbol,
-                color = Color(token.hexColor),
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Bold
+            CuteCarToken(
+                carColor = Color(token.hexColor),
+                isActivePlayer = false,
+                rotationDegrees = 0f,
+                size = 26.dp
             )
         }
 
