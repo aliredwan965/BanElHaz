@@ -114,6 +114,9 @@ private val TrainNavyBottom = Color(0xFF13243E)
 fun GameBoardScreen(
     state: GameState,
     isDiceRolling: Boolean,
+    isAnimatingMove: Boolean = false,
+    isAiRunning: Boolean = false,
+    debugNote: String = "",
     onRollDice: () -> Unit,
     onEndTurn: () -> Unit,
     onTileClick: (Tile) -> Unit,
@@ -169,6 +172,29 @@ fun GameBoardScreen(
                 tint = GoldSoft,
                 modifier = Modifier.size(16.dp)
             )
+        }
+
+        // Temporary on-screen debug telemetry line (bottom edge, crisp yellow text)
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            val p = state.currentPlayer
+            val modalName = state.pendingAction::class.simpleName ?: "None"
+            val noteSuffix = if (debugNote.isNotEmpty()) " [$debugNote]" else ""
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(Color(0xD9000000))
+                    .padding(horizontal = 6.dp, vertical = 1.dp)
+            ) {
+                Text(
+                    text = "Turn:${state.currentPlayerIndex} name:${p.name} isAi:${p.isBot} phase:${state.phase.name} roll:$isDiceRolling move:$isAnimatingMove modal:$modalName aiJob:$isAiRunning$noteSuffix",
+                    color = Color(0xFFFDE047),
+                    fontSize = 8.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
 
         // Collapsible Event Log ("سجل الحركات") luxury overlay drawer

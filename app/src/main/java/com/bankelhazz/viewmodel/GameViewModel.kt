@@ -15,6 +15,7 @@ import com.bankelhazz.model.TurnPhase
 import com.bankelhazz.util.HapticsManager
 import com.bankelhazz.util.LocalStorage
 import com.bankelhazz.util.SoundManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -31,6 +32,8 @@ data class GameUiState(
     val savedGamePreview: GameState? = null,
     val isDiceRolling: Boolean = false,
     val isAnimatingMove: Boolean = false,
+    val isAiRunning: Boolean = false,
+    val lastAiDebugNote: String = "",
     val isInGame: Boolean = false
 )
 
@@ -409,15 +412,37 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun maybeRunAiTurn() {
         val ui = _uiState.value
-        val st = ui.gameState ?: return
-        if (!ui.isInGame || st.winnerId != null || st.phase == TurnPhase.GAME_OVER) return
-        if (!st.currentPlayer.isBot) return
-        if (aiJob?.isActive == true) return
+        val st = ui.gameState
+        if (st == null) {
+            _uiState.update { it.copy(lastAiDebugNote = "skip:nullState") }
+            return
+        }
+        if (!ui.isInGame || st.winnerId != null || st.phase == TurnPhase.GAME_OVER) {
+            _uiState.update { it.copy(lastAiDebugNote = "skip:notInGameOrOver") }
+            return
+        }
+        if (!st.currentPlayer.isBot) {
+            _uiState.update { it.copy(lastAiDebugNote = "humanTurn") }
+            return
+        }
+        if (aiJob?.isActive == true) {
+            _uiState.update { it.copy(lastAiDebugNote = "skip:aiJobActive") }
+            return
+        }
+
+        _uiState.update { it.copy(isAiRunning = true, lastAiDebugNote = "aiLaunching") }
 
         aiJob = viewModelScope.launch {
             aiMutex.withLock {
                 try {
-                    _uiState.update { it.copy(isDiceRolling = false, isAnimatingMove = false) }
+                    _uiState.update {
+                        it.copy(
+                            isDiceRolling = false,
+                            isAnimatingMove = false,
+                            isAiRunning = true,
+                            lastAiDebugNote = "aiLoopStart"
+                        )
+                    }
 
                     var lastProcessedTurnKey = -1
                     var guardSteps = 0
@@ -555,8 +580,22 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                             }
                         }
                     }
+                    _uiState.update { it.copy(lastAiDebugNote = "aiDone:$guardSteps") }
+                } catch (ce: CancellationException) {
+                    _uiState.update { it.copy(lastAiDebugNote = "aiCancelled") }
+                    throw ce
+                } catch (t: Throwable) {
+                    _uiState.update {
+                        it.copy(lastAiDebugNote = "ERR:${t::class.simpleName}:${t.message?.take(28)}")
+                    }
                 } finally {
-                    _uiState.update { it.copy(isDiceRolling = false, isAnimatingMove = false) }
+                    _uiState.update {
+                        it.copy(
+                            isDiceRolling = false,
+                            isAnimatingMove = false,
+                            isAiRunning = false
+                        )
+                    }
                 }
             }
         }
