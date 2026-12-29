@@ -137,7 +137,6 @@ private fun BankElHazzApp(vm: GameViewModel = viewModel()) {
                     state = st,
                     isDiceRolling = uiState.isDiceRolling,
                     onRollDice = { vm.onHumanRollDice() },
-                    onEndTurn = { vm.onHumanEndTurn() },
                     onTileClick = { tile ->
                         vm.haptics.tap()
                         inspectedTile = tile

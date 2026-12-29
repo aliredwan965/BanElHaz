@@ -115,7 +115,6 @@ fun GameBoardScreen(
     state: GameState,
     isDiceRolling: Boolean,
     onRollDice: () -> Unit,
-    onEndTurn: () -> Unit,
     onTileClick: (Tile) -> Unit,
     onOpenManageAssets: () -> Unit,
     onOpenRules: () -> Unit,
@@ -142,7 +141,6 @@ fun GameBoardScreen(
                 state = state,
                 isDiceRolling = isDiceRolling,
                 onRollDice = onRollDice,
-                onEndTurn = onEndTurn,
                 onTileClick = onTileClick,
                 onOpenManageAssets = onOpenManageAssets,
                 onOpenRules = onOpenRules,
@@ -196,7 +194,6 @@ private fun LuxuryClockwiseBoard(
     state: GameState,
     isDiceRolling: Boolean,
     onRollDice: () -> Unit,
-    onEndTurn: () -> Unit,
     onTileClick: (Tile) -> Unit,
     onOpenManageAssets: () -> Unit,
     onOpenRules: () -> Unit,
@@ -264,7 +261,6 @@ private fun LuxuryClockwiseBoard(
                     state = state,
                     isDiceRolling = isDiceRolling,
                     onRollDice = onRollDice,
-                    onEndTurn = onEndTurn,
                     onOpenManageAssets = onOpenManageAssets,
                     onOpenRules = onOpenRules,
                     onOpenSettings = onOpenSettings,
@@ -1134,7 +1130,6 @@ private fun CenterArenaReferenceLayout(
     state: GameState,
     isDiceRolling: Boolean,
     onRollDice: () -> Unit,
-    onEndTurn: () -> Unit,
     onOpenManageAssets: () -> Unit,
     onOpenRules: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -1143,7 +1138,7 @@ private fun CenterArenaReferenceLayout(
     val activePlayer = state.currentPlayer
     val isHumanTurn = !activePlayer.isBot && state.winnerId == null
     val canRollNow = isHumanTurn && state.phase == TurnPhase.WAITING_FOR_ROLL && state.pendingAction == PendingAction.None && !isDiceRolling
-    val canEndNow = isHumanTurn && state.phase == TurnPhase.POST_ACTION && state.pendingAction == PendingAction.None
+    val hasOwnedProps = state.properties.values.any { it.ownerId == activePlayer.id }
 
     Box(modifier = Modifier.fillMaxSize()) {
         // Inner dark slate radial feel + ornate gold border with corner notches
@@ -1318,7 +1313,7 @@ private fun CenterArenaReferenceLayout(
                     }
                 }
 
-                // Circular Turn Ring ("دور [PlayerName]") + Prominent Amber Action Button
+                // Circular Turn Ring ("دور [PlayerName]") + Roll / Pre-Roll Build Controls
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1330,15 +1325,13 @@ private fun CenterArenaReferenceLayout(
                                 .clip(CircleShape)
                                 .background(Color(0xFF1D222B))
                                 .border(
-                                    width = if (canRollNow || canEndNow) 2.2.dp else 1.6.dp,
+                                    width = if (canRollNow) 2.2.dp else 1.6.dp,
                                     brush = Brush.sweepGradient(
                                         listOf(GoldSoft, GoldFrame, Color(0xFF423A27), GoldSoft)
                                     ),
                                     shape = CircleShape
                                 )
-                                .clickable(enabled = canRollNow || canEndNow) {
-                                    if (canRollNow) onRollDice() else if (canEndNow) onEndTurn()
-                                }
+                                .clickable(enabled = canRollNow, onClick = onRollDice)
                                 .padding(4.dp),
                             contentAlignment = Alignment.Center
                         ) {
@@ -1363,39 +1356,24 @@ private fun CenterArenaReferenceLayout(
                             }
                         }
 
-                        // Guaranteed-visible prominent amber control bar right under the turn ring
+                        // Pre-roll Roll + Buildings buttons (turn auto-ends after action — no manual End Turn!)
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            if (canEndNow) {
-                                OutlinedButton(
-                                    onClick = onOpenManageAssets,
-                                    shape = RoundedCornerShape(8.dp),
-                                    border = BorderStroke(1.dp, GoldFrame),
-                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = GoldSoft),
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                                    modifier = Modifier.height(29.dp)
-                                ) {
-                                    Text("المباني", fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            if (canRollNow) {
+                                if (hasOwnedProps) {
+                                    OutlinedButton(
+                                        onClick = onOpenManageAssets,
+                                        shape = RoundedCornerShape(8.dp),
+                                        border = BorderStroke(1.dp, GoldFrame),
+                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = GoldSoft),
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                        modifier = Modifier.height(29.dp)
+                                    ) {
+                                        Text("المباني", fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                    }
                                 }
-                                Button(
-                                    onClick = onEndTurn,
-                                    shape = RoundedCornerShape(8.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = BankColors.Gold,
-                                        contentColor = BankColors.Background
-                                    ),
-                                    contentPadding = PaddingValues(horizontal = 13.dp, vertical = 0.dp),
-                                    modifier = Modifier.height(29.dp)
-                                ) {
-                                    Text(
-                                        text = if (state.hasExtraTurn) "ارمِ النرد مجدداً" else "إنهاء الدور",
-                                        fontSize = 10.5.sp,
-                                        fontWeight = FontWeight.ExtraBold
-                                    )
-                                }
-                            } else if (canRollNow) {
                                 Button(
                                     onClick = onRollDice,
                                     shape = RoundedCornerShape(8.dp),
@@ -1406,7 +1384,11 @@ private fun CenterArenaReferenceLayout(
                                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
                                     modifier = Modifier.height(29.dp)
                                 ) {
-                                    Text("ارمِ النرد", fontSize = 10.5.sp, fontWeight = FontWeight.ExtraBold)
+                                    Text(
+                                        text = if (state.consecutiveDoubles > 0) "ارمِ النرد مجدداً" else "ارمِ النرد",
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.ExtraBold
+                                    )
                                 }
                             } else if (activePlayer.isBot) {
                                 Text(

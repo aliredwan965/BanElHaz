@@ -60,6 +60,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     private val aiMutex = Mutex()
     private var aiJob: Job? = null
     private var moveJob: Job? = null
+    private var autoEndJob: Job? = null
 
     init {
         syncFeedbackSettings(_uiState.value.settings)
@@ -75,7 +76,9 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         aiJob = null
         moveJob?.cancel()
         moveJob = null
-        _uiState.update { it.copy(isDiceRolling = false, isAnimatingMove = false) }
+        autoEndJob?.cancel()
+        autoEndJob = null
+        _uiState.update { it.copy(isDiceRolling = false, isAnimatingMove = false, isAiRunning = false) }
     }
 
     private fun commitGameState(newState: GameState, persist: Boolean = true) {
@@ -133,7 +136,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 isInGame = true
             )
         }
-        maybeRunAiTurn()
+        scheduleAutoEndTurnIfNeeded()
         return true
     }
 
@@ -185,43 +188,26 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         if (!ui.isInGame || ui.isAnimatingMove || ui.isDiceRolling || st.currentPlayer.isBot) return
         if (st.phase != TurnPhase.WAITING_FOR_ROLL || st.pendingAction != PendingAction.None) return
 
+        autoEndJob?.cancel()
         haptics.tap()
         val outcome = GameEngine.rollDice(st)
         val plan = outcome.movePlan
         if (plan == null) {
             commitGameState(outcome.state)
-            maybeRunAiTurn()
+            scheduleAutoEndTurnIfNeeded()
             return
         }
         if (plan.sentToJailForTriples) {
             sound.playPenalty()
             haptics.important()
             commitGameState(outcome.state)
-            maybeRunAiTurn()
+            scheduleAutoEndTurnIfNeeded()
         } else {
             moveJob?.cancel()
             moveJob = viewModelScope.launch {
                 animateMoveAndResolve(outcome.state, plan)
-                maybeRunAiTurn()
+                scheduleAutoEndTurnIfNeeded()
             }
-        }
-    }
-
-    fun onHumanEndTurn() {
-        val ui = _uiState.value
-        val st = ui.gameState ?: return
-        if (!ui.isInGame || ui.isAnimatingMove || ui.isDiceRolling || st.currentPlayer.isBot) return
-        if (st.pendingAction != PendingAction.None) return
-
-        val wasExtraTurn = st.hasExtraTurn && !st.currentPlayer.inJail && !st.currentPlayer.isBankrupt
-        haptics.tap()
-        _uiState.update { it.copy(isDiceRolling = false, isAnimatingMove = false) }
-        val next = GameEngine.endTurn(st)
-        commitGameState(next)
-        if (wasExtraTurn && !next.currentPlayer.isBot && next.phase == TurnPhase.WAITING_FOR_ROLL) {
-            onHumanRollDice()
-        } else {
-            maybeRunAiTurn()
         }
     }
 
@@ -231,7 +217,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         sound.playCoin()
         haptics.important()
         commitGameState(GameEngine.buyPendingProperty(st))
-        maybeRunAiTurn()
+        scheduleAutoEndTurnIfNeeded()
     }
 
     fun onSkipPendingProperty() {
@@ -239,7 +225,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         if (st.currentPlayer.isBot) return
         haptics.tap()
         commitGameState(GameEngine.skipPendingProperty(st))
-        maybeRunAiTurn()
+        scheduleAutoEndTurnIfNeeded()
     }
 
     fun onChooseCardDeck(deck: CardDeckType) {
@@ -248,7 +234,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         sound.playCard()
         haptics.tap()
         commitGameState(GameEngine.chooseCardDeck(st, deck))
-        maybeRunAiTurn()
+        scheduleAutoEndTurnIfNeeded()
     }
 
     fun onExecutePendingCard() {
@@ -256,7 +242,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         if (st.currentPlayer.isBot) return
         haptics.tap()
         commitGameState(GameEngine.executePendingCard(st))
-        maybeRunAiTurn()
+        scheduleAutoEndTurnIfNeeded()
     }
 
     fun onPayJailFine() {
@@ -265,7 +251,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         sound.playCoin()
         haptics.tap()
         commitGameState(GameEngine.payJailFine(st))
-        maybeRunAiTurn()
+        scheduleAutoEndTurnIfNeeded()
     }
 
     fun onUseJailPardon() {
@@ -274,7 +260,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         sound.playCoin()
         haptics.important()
         commitGameState(GameEngine.useJailPardonCard(st))
-        maybeRunAiTurn()
+        scheduleAutoEndTurnIfNeeded()
     }
 
     fun onHumanJailWaitOrRoll() {
@@ -288,12 +274,12 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             moveJob?.cancel()
             moveJob = viewModelScope.launch {
                 animateMoveAndResolve(outcome.state, plan)
-                maybeRunAiTurn()
+                scheduleAutoEndTurnIfNeeded()
             }
         } else {
             sound.playPenalty()
             commitGameState(outcome.state)
-            maybeRunAiTurn()
+            scheduleAutoEndTurnIfNeeded()
         }
     }
 
@@ -303,7 +289,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         sound.playCoin()
         haptics.important()
         commitGameState(GameEngine.settlePendingDebt(st))
-        maybeRunAiTurn()
+        scheduleAutoEndTurnIfNeeded()
     }
 
     fun onDeclareBankruptcy() {
@@ -312,7 +298,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         sound.playPenalty()
         haptics.important()
         commitGameState(GameEngine.declareBankruptcy(st))
-        maybeRunAiTurn()
+        scheduleAutoEndTurnIfNeeded()
     }
 
     fun onDismissInfoNotice() {
@@ -320,7 +306,43 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         if (st.currentPlayer.isBot) return
         haptics.tap()
         commitGameState(GameEngine.dismissInfoNotice(st))
-        maybeRunAiTurn()
+        scheduleAutoEndTurnIfNeeded()
+    }
+
+    /**
+     * Automatically advances the turn after a human completes their tile action:
+     * - Doubles in 2-Dice mode (not jailed): resets immediately to WAITING_FOR_ROLL for another roll.
+     * - Otherwise: waits ~400ms smoothly, calls endTurn(), and triggers maybeRunAiTurn().
+     */
+    private fun scheduleAutoEndTurnIfNeeded() {
+        val ui = _uiState.value
+        val st = ui.gameState ?: return
+        if (!ui.isInGame || st.winnerId != null || st.phase == TurnPhase.GAME_OVER) return
+        if (st.currentPlayer.isBot) {
+            maybeRunAiTurn()
+            return
+        }
+        if (st.phase != TurnPhase.POST_ACTION || st.pendingAction != PendingAction.None) return
+
+        autoEndJob?.cancel()
+        autoEndJob = viewModelScope.launch {
+            val current = _uiState.value.gameState ?: return@launch
+            if (!_uiState.value.isInGame || current.winnerId != null || current.currentPlayer.isBot) return@launch
+            if (current.phase != TurnPhase.POST_ACTION || current.pendingAction != PendingAction.None) return@launch
+
+            val isDoublesExtra = current.hasExtraTurn && !current.currentPlayer.inJail && !current.currentPlayer.isBankrupt
+            if (!isDoublesExtra) {
+                delay(AUTO_END_TURN_DELAY_MS)
+            }
+
+            val latest = _uiState.value.gameState ?: return@launch
+            if (!_uiState.value.isInGame || latest.winnerId != null || latest.currentPlayer.isBot) return@launch
+            if (latest.phase != TurnPhase.POST_ACTION || latest.pendingAction != PendingAction.None) return@launch
+
+            val next = GameEngine.endTurn(latest)
+            commitGameState(next)
+            maybeRunAiTurn()
+        }
     }
 
     fun onBuildCity(tileIndex: Int) {
@@ -360,7 +382,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onModalClosed() {
-        maybeRunAiTurn()
+        scheduleAutoEndTurnIfNeeded()
     }
 
     // ==================== SNAPPY STEP-BY-STEP MOVEMENT ====================
@@ -611,6 +633,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         const val STEP_GLIDE_MS = 180L
         const val STEP_PAUSE_MS = 30L
         const val POST_LANDING_PAUSE_MS = 200L
+        const val AUTO_END_TURN_DELAY_MS = 400L
         const val AI_TURN_START_DELAY_MS = 550L
         const val AI_CARD_READ_DELAY_MS = 1350L
     }
