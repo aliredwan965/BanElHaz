@@ -136,9 +136,6 @@ private fun BankElHazzApp(vm: GameViewModel = viewModel()) {
                 GameBoardScreen(
                     state = st,
                     isDiceRolling = uiState.isDiceRolling,
-                    isAnimatingMove = uiState.isAnimatingMove,
-                    isAiRunning = uiState.isAiRunning,
-                    debugNote = uiState.lastAiDebugNote,
                     onRollDice = { vm.onHumanRollDice() },
                     onEndTurn = { vm.onHumanEndTurn() },
                     onTileClick = { tile ->

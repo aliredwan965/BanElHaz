@@ -213,11 +213,16 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         if (!ui.isInGame || ui.isAnimatingMove || ui.isDiceRolling || st.currentPlayer.isBot) return
         if (st.pendingAction != PendingAction.None) return
 
+        val wasExtraTurn = st.hasExtraTurn && !st.currentPlayer.inJail && !st.currentPlayer.isBankrupt
         haptics.tap()
         _uiState.update { it.copy(isDiceRolling = false, isAnimatingMove = false) }
         val next = GameEngine.endTurn(st)
         commitGameState(next)
-        maybeRunAiTurn()
+        if (wasExtraTurn && !next.currentPlayer.isBot && next.phase == TurnPhase.WAITING_FOR_ROLL) {
+            onHumanRollDice()
+        } else {
+            maybeRunAiTurn()
+        }
     }
 
     fun onBuyPendingProperty() {

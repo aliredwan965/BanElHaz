@@ -114,9 +114,6 @@ private val TrainNavyBottom = Color(0xFF13243E)
 fun GameBoardScreen(
     state: GameState,
     isDiceRolling: Boolean,
-    isAnimatingMove: Boolean = false,
-    isAiRunning: Boolean = false,
-    debugNote: String = "",
     onRollDice: () -> Unit,
     onEndTurn: () -> Unit,
     onTileClick: (Tile) -> Unit,
@@ -172,29 +169,6 @@ fun GameBoardScreen(
                 tint = GoldSoft,
                 modifier = Modifier.size(16.dp)
             )
-        }
-
-        // Temporary on-screen debug telemetry line (bottom edge, crisp yellow text)
-        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-            val p = state.currentPlayer
-            val modalName = state.pendingAction::class.simpleName ?: "None"
-            val noteSuffix = if (debugNote.isNotEmpty()) " [$debugNote]" else ""
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(Color(0xD9000000))
-                    .padding(horizontal = 6.dp, vertical = 1.dp)
-            ) {
-                Text(
-                    text = "Turn:${state.currentPlayerIndex} name:${p.name} isAi:${p.isBot} phase:${state.phase.name} roll:$isDiceRolling move:$isAnimatingMove modal:$modalName aiJob:$isAiRunning$noteSuffix",
-                    color = Color(0xFFFDE047),
-                    fontSize = 8.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
         }
 
         // Collapsible Event Log ("سجل الحركات") luxury overlay drawer
@@ -1211,17 +1185,17 @@ private fun CenterArenaReferenceLayout(
         Row(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                .padding(horizontal = 10.dp, vertical = 5.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // LEFT COLUMN: Player Profile Cards (exact match to reference!)
+            // LEFT COLUMN: Player Profile Cards (exact match to reference, zero clipping!)
             val playerColumnsCompact = state.players.size > 2
             Column(
                 modifier = Modifier
                     .weight(0.82f)
                     .fillMaxHeight(),
-                verticalArrangement = Arrangement.spacedBy(if (playerColumnsCompact) 5.dp else 10.dp, Alignment.CenterVertically),
+                verticalArrangement = Arrangement.spacedBy(if (playerColumnsCompact) 4.dp else 6.dp, Alignment.CenterVertically),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 state.players.forEach { p ->
@@ -1239,30 +1213,31 @@ private fun CenterArenaReferenceLayout(
                 }
             }
 
-            // CENTER COLUMN: "رأس المال" Scoreboard (Top) + Circular Turn Indicator & Action Controls (Bottom)
+            // CENTER COLUMN: "رأس المال" Scoreboard (Top) + Circular Turn Indicator & Prominent Action Button (Bottom)
             Column(
                 modifier = Modifier
-                    .weight(1.12f)
+                    .weight(1.16f)
                     .fillMaxHeight(),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.SpaceBetween
             ) {
-                // Sleek "رأس المال" Scoreboard Panel
+                // Sleek "رأس المال" Scoreboard Panel (compact so Turn Ring + End Turn button always fit cleanly)
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(RoundedCornerShape(9.dp))
                             .background(Color(0xE6222832))
-                            .border(1.dp, Color(0xFF394252), RoundedCornerShape(10.dp))
-                            .padding(horizontal = 12.dp, vertical = 7.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                            .border(1.dp, Color(0xFF394252), RoundedCornerShape(9.dp))
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         Text(
                             text = "رأس المال",
                             color = BankColors.TextPrimary,
                             fontWeight = FontWeight.ExtraBold,
-                            fontSize = 13.sp,
+                            fontSize = 11.5.sp,
+                            lineHeight = 13.sp,
                             textAlign = TextAlign.Center,
                             modifier = Modifier.fillMaxWidth()
                         )
@@ -1279,7 +1254,7 @@ private fun CenterArenaReferenceLayout(
                                 animationSpec = tween(350),
                                 label = "score_prog_${p.id}"
                             )
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(1.5.dp)) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1288,7 +1263,8 @@ private fun CenterArenaReferenceLayout(
                                     Text(
                                         text = p.name,
                                         color = if (p.isBankrupt) BankColors.TextMuted else BankColors.TextPrimary,
-                                        fontSize = 10.sp,
+                                        fontSize = 9.2.sp,
+                                        lineHeight = 11.sp,
                                         fontWeight = if (p.id == activePlayer.id) FontWeight.ExtraBold else FontWeight.Medium,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
@@ -1296,23 +1272,23 @@ private fun CenterArenaReferenceLayout(
                                     Text(
                                         text = if (p.isBankrupt) "مفلس" else "${p.cash} جنيه",
                                         color = if (p.isBankrupt) BankColors.Danger else GoldSoft,
-                                        fontSize = 10.sp,
+                                        fontSize = 9.2.sp,
+                                        lineHeight = 11.sp,
                                         fontWeight = FontWeight.Bold
                                     )
                                 }
-                                // Sleek horizontal golden gradient progress bar
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(5.dp)
-                                        .clip(RoundedCornerShape(3.dp))
+                                        .height(4.dp)
+                                        .clip(RoundedCornerShape(2.dp))
                                         .background(Color(0xFF13171E))
                                 ) {
                                     Box(
                                         modifier = Modifier
                                             .fillMaxHeight()
                                             .fillMaxWidth(animProgress)
-                                            .clip(RoundedCornerShape(3.dp))
+                                            .clip(RoundedCornerShape(2.dp))
                                             .background(
                                                 Brush.horizontalGradient(
                                                     listOf(GoldFrame, GoldSoft)
@@ -1331,49 +1307,54 @@ private fun CenterArenaReferenceLayout(
                         Text(
                             text = goalText,
                             color = BankColors.TextPrimary,
-                            fontSize = 10.5.sp,
+                            fontSize = 9.5.sp,
+                            lineHeight = 11.sp,
                             fontWeight = FontWeight.Bold,
                             textAlign = TextAlign.Center,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(top = 2.dp)
+                                .padding(top = 1.dp)
                         )
                     }
                 }
 
-                // Circular Turn Ring ("دور [PlayerName]") matching reference image!
+                // Circular Turn Ring ("دور [PlayerName]") + Prominent Amber Action Button
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(76.dp)
+                                .size(56.dp)
                                 .clip(CircleShape)
                                 .background(Color(0xFF1D222B))
                                 .border(
-                                    width = if (canRollNow) 2.4.dp else 1.8.dp,
+                                    width = if (canRollNow || canEndNow) 2.2.dp else 1.6.dp,
                                     brush = Brush.sweepGradient(
                                         listOf(GoldSoft, GoldFrame, Color(0xFF423A27), GoldSoft)
                                     ),
                                     shape = CircleShape
                                 )
-                                .clickable(enabled = canRollNow, onClick = onRollDice)
-                                .padding(6.dp),
+                                .clickable(enabled = canRollNow || canEndNow) {
+                                    if (canRollNow) onRollDice() else if (canEndNow) onEndTurn()
+                                }
+                                .padding(4.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Text(
                                     text = "دور",
                                     color = BankColors.TextPrimary,
-                                    fontSize = 11.sp,
+                                    fontSize = 9.5.sp,
+                                    lineHeight = 11.sp,
                                     fontWeight = FontWeight.ExtraBold
                                 )
                                 Text(
                                     text = activePlayer.name,
                                     color = GoldSoft,
-                                    fontSize = 10.sp,
+                                    fontSize = 9.sp,
+                                    lineHeight = 10.5.sp,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -1382,7 +1363,7 @@ private fun CenterArenaReferenceLayout(
                             }
                         }
 
-                        // Contextual action buttons cleanly tucked right below the turn ring
+                        // Guaranteed-visible prominent amber control bar right under the turn ring
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -1393,10 +1374,10 @@ private fun CenterArenaReferenceLayout(
                                     shape = RoundedCornerShape(8.dp),
                                     border = BorderStroke(1.dp, GoldFrame),
                                     colors = ButtonDefaults.outlinedButtonColors(contentColor = GoldSoft),
-                                    contentPadding = PaddingValues(horizontal = 9.dp, vertical = 2.dp),
-                                    modifier = Modifier.height(28.dp)
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(29.dp)
                                 ) {
-                                    Text("المباني", fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                                    Text("المباني", fontSize = 10.sp, fontWeight = FontWeight.Bold)
                                 }
                                 Button(
                                     onClick = onEndTurn,
@@ -1405,11 +1386,11 @@ private fun CenterArenaReferenceLayout(
                                         containerColor = BankColors.Gold,
                                         contentColor = BankColors.Background
                                     ),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
-                                    modifier = Modifier.height(28.dp)
+                                    contentPadding = PaddingValues(horizontal = 13.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(29.dp)
                                 ) {
                                     Text(
-                                        text = if (state.hasExtraTurn) "دور إضافي!" else "إنهاء الدور",
+                                        text = if (state.hasExtraTurn) "ارمِ النرد مجدداً" else "إنهاء الدور",
                                         fontSize = 10.5.sp,
                                         fontWeight = FontWeight.ExtraBold
                                     )
@@ -1422,16 +1403,17 @@ private fun CenterArenaReferenceLayout(
                                         containerColor = BankColors.Gold,
                                         contentColor = BankColors.Background
                                     ),
-                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 2.dp),
-                                    modifier = Modifier.height(28.dp)
+                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(29.dp)
                                 ) {
-                                    Text("ارمِ النرد", fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+                                    Text("ارمِ النرد", fontSize = 10.5.sp, fontWeight = FontWeight.ExtraBold)
                                 }
                             } else if (activePlayer.isBot) {
                                 Text(
                                     text = "يفكر الذكاء الاصطناعي...",
-                                    color = BankColors.TextSecondary,
-                                    fontSize = 9.5.sp
+                                    color = GoldSoft,
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.SemiBold
                                 )
                             }
                         }
@@ -1442,7 +1424,7 @@ private fun CenterArenaReferenceLayout(
             // RIGHT COLUMN: Neoclassical Golden "بنك الحظ" Emblem (Top) + 3D Ivory-Gold Dice (Bottom) + Compact Utility Icons
             Column(
                 modifier = Modifier
-                    .weight(1.06f)
+                    .weight(1.04f)
                     .fillMaxHeight(),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.SpaceBetween
@@ -1466,13 +1448,13 @@ private fun CenterArenaReferenceLayout(
 
                 // 3D Ivory-Cream & Gold Dice (tappable to roll!)
                 Box(
-                    modifier = Modifier.padding(bottom = 4.dp),
+                    modifier = Modifier.padding(bottom = 2.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     AnimatedLuxuryDice(
                         values = state.lastDiceValues,
                         isRolling = isDiceRolling,
-                        dieSize = 44.dp,
+                        dieSize = 42.dp,
                         clickable = canRollNow,
                         onClick = onRollDice
                     )
@@ -1483,7 +1465,8 @@ private fun CenterArenaReferenceLayout(
 }
 
 /**
- * Luxury Player Profile Card on the left of Center Arena matching the attached reference image.
+ * Luxury Player Profile Card on the left of Center Arena matching the attached reference image,
+ * with clean compact padding so balances ("1200 جنيه", "1500 جنيه") never clip on phone screens.
  */
 @Composable
 private fun ReferencePlayerProfileCard(
@@ -1501,33 +1484,34 @@ private fun ReferencePlayerProfileCard(
             // Compact horizontal card for 3-4 players
             Row(
                 modifier = modifier
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(RoundedCornerShape(9.dp))
                     .background(if (isCurrentTurn) Color(0xFF232833) else Color(0xE61A1E26))
-                    .border(if (isCurrentTurn) 1.5.dp else 1.dp, borderColor, RoundedCornerShape(10.dp))
-                    .padding(horizontal = 7.dp, vertical = 4.dp),
+                    .border(if (isCurrentTurn) 1.5.dp else 1.dp, borderColor, RoundedCornerShape(9.dp))
+                    .padding(horizontal = 6.dp, vertical = 3.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 Box(
                     modifier = Modifier
-                        .size(26.dp)
+                        .size(22.dp)
                         .clip(CircleShape)
                         .background(accent.copy(alpha = 0.22f))
-                        .border(1.5.dp, accent, CircleShape),
+                        .border(1.4.dp, accent, CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = if (player.type == PlayerType.AI) Icons.Default.SmartToy else Icons.Default.Person,
+                        imageVector = if (player.isBot) Icons.Default.SmartToy else Icons.Default.Person,
                         contentDescription = null,
                         tint = accent,
-                        modifier = Modifier.size(15.dp)
+                        modifier = Modifier.size(13.dp)
                     )
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = player.name,
                         color = if (player.isBankrupt) BankColors.TextMuted else BankColors.TextPrimary,
-                        fontSize = 9.5.sp,
+                        fontSize = 9.sp,
+                        lineHeight = 10.5.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -1536,46 +1520,42 @@ private fun ReferencePlayerProfileCard(
                         text = if (player.isBankrupt) "مفلس" else "${player.cash} جنيه",
                         color = if (player.isBankrupt) BankColors.Danger else GoldSoft,
                         fontSize = 9.sp,
+                        lineHeight = 10.5.sp,
                         fontWeight = FontWeight.ExtraBold
                     )
                 }
-                Text(
-                    text = player.tokenStyle.symbol,
-                    color = accent,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold
-                )
             }
         } else {
-            // Portrait luxury profile card for 2 players (exact match to reference image!)
+            // Portrait luxury profile card for 2 players (unclipped balances on all phone heights!)
             Column(
                 modifier = modifier
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(RoundedCornerShape(10.dp))
                     .background(if (isCurrentTurn) Color(0xFF222833) else Color(0xE61A1E26))
-                    .border(if (isCurrentTurn) 1.6.dp else 1.dp, borderColor, RoundedCornerShape(12.dp))
-                    .padding(horizontal = 8.dp, vertical = 7.dp),
+                    .border(if (isCurrentTurn) 1.6.dp else 1.dp, borderColor, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(3.dp)
+                verticalArrangement = Arrangement.spacedBy(1.5.dp, Alignment.CenterVertically)
             ) {
                 Box(
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(28.dp)
                         .clip(CircleShape)
                         .background(accent.copy(alpha = 0.18f))
-                        .border(2.dp, accent, CircleShape),
+                        .border(1.8.dp, accent, CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = if (player.type == PlayerType.AI) Icons.Default.SmartToy else Icons.Default.Person,
+                        imageVector = if (player.isBot) Icons.Default.SmartToy else Icons.Default.Person,
                         contentDescription = null,
                         tint = accent,
-                        modifier = Modifier.size(22.dp)
+                        modifier = Modifier.size(16.dp)
                     )
                 }
                 Text(
                     text = player.name,
                     color = if (player.isBankrupt) BankColors.TextMuted else BankColors.TextPrimary,
-                    fontSize = 10.5.sp,
+                    fontSize = 9.5.sp,
+                    lineHeight = 11.sp,
                     fontWeight = FontWeight.ExtraBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -1583,8 +1563,10 @@ private fun ReferencePlayerProfileCard(
                 Text(
                     text = if (player.isBankrupt) "مفلس" else "${player.cash} جنيه",
                     color = if (player.isBankrupt) BankColors.Danger else GoldSoft,
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.ExtraBold
+                    fontSize = 10.sp,
+                    lineHeight = 12.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1
                 )
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -1593,10 +1575,11 @@ private fun ReferencePlayerProfileCard(
                     Text(
                         text = "$ownedCount أملاك",
                         color = BankColors.TextSecondary,
-                        fontSize = 8.5.sp
+                        fontSize = 8.sp,
+                        lineHeight = 9.5.sp
                     )
-                    if (player.inJail) Text("🔒", fontSize = 8.5.sp)
-                    if (player.jailPardonCards > 0) Text("★${player.jailPardonCards}", color = GoldSoft, fontSize = 8.5.sp, fontWeight = FontWeight.Bold)
+                    if (player.inJail) Text("🔒", fontSize = 8.sp)
+                    if (player.jailPardonCards > 0) Text("★${player.jailPardonCards}", color = GoldSoft, fontSize = 8.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }
