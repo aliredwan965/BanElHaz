@@ -61,7 +61,7 @@ class LocalStorage(context: Context) {
 
     companion object {
         private const val PREFS_NAME = "bank_el_hazz_storage"
-        private const val KEY_SAVED_GAME = "saved_game_state_v3_vm"
-        private const val KEY_SETTINGS = "game_settings_v1"
+        private const val KEY_SAVED_GAME = "saved_game_state_v4_authentic"
+        private const val KEY_SETTINGS = "game_settings_v2_authentic"
     }
 }

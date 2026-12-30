@@ -22,20 +22,23 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.bankelhazz.data.BoardData
 import com.bankelhazz.model.PendingAction
 import com.bankelhazz.model.Tile
+import com.bankelhazz.model.TurnPhase
 import com.bankelhazz.ui.BuyPropertyModal
 import com.bankelhazz.ui.CardDrawnModal
 import com.bankelhazz.ui.ChooseCardDeckModal
-import com.bankelhazz.ui.DebtResolutionModal
+import com.bankelhazz.ui.ClubMembershipModal
+import com.bankelhazz.ui.DirectSaleOfferModal
 import com.bankelhazz.ui.GameBoardScreen
 import com.bankelhazz.ui.GameOverModal
 import com.bankelhazz.ui.InfoNoticeModal
-import com.bankelhazz.ui.JailOptionsModal
 import com.bankelhazz.ui.MainMenuScreen
 import com.bankelhazz.ui.ManagePropertiesModal
 import com.bankelhazz.ui.PropertyDeedModal
 import com.bankelhazz.ui.RulesDialog
+import com.bankelhazz.ui.SecretAuctionModal
 import com.bankelhazz.ui.SettingsDialog
 import com.bankelhazz.ui.SetupScreen
+import com.bankelhazz.ui.components.StartingWheelModal
 import com.bankelhazz.ui.theme.BankColors
 import com.bankelhazz.ui.theme.BankElHazzTheme
 import com.bankelhazz.viewmodel.GameViewModel
@@ -46,7 +49,6 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Immersive fullscreen landscape tabletop presentation
         WindowCompat.setDecorFitsSystemWindows(window, false)
         WindowInsetsControllerCompat(window, window.decorView).apply {
             hide(WindowInsetsCompat.Type.systemBars())
@@ -85,7 +87,6 @@ private fun BankElHazzApp(vm: GameViewModel = viewModel()) {
         showManageAssets = false
     }
 
-    // Main screen router
     when (currentScreen) {
         AppScreen.MENU -> {
             MainMenuScreen(
@@ -136,6 +137,7 @@ private fun BankElHazzApp(vm: GameViewModel = viewModel()) {
                 GameBoardScreen(
                     state = st,
                     isDiceRolling = uiState.isDiceRolling,
+                    activePaymentBanner = uiState.activePaymentBanner,
                     onRollDice = { vm.onHumanRollDice() },
                     onTileClick = { tile ->
                         vm.haptics.tap()
@@ -155,7 +157,14 @@ private fun BankElHazzApp(vm: GameViewModel = viewModel()) {
                     }
                 )
 
-                // Human-driven PendingAction modals (CardDrawn & GameOver visible for all; AI cards auto-dismiss)
+                // Starting Turn Wheel ("عجلة البداية") at the beginning of every new match
+                if (st.phase == TurnPhase.STARTING_WHEEL) {
+                    StartingWheelModal(
+                        players = st.players,
+                        onWinnerSelected = { winnerIdx -> vm.onStartingWheelFinished(winnerIdx) }
+                    )
+                }
+
                 val isHuman = !st.currentPlayer.isBot
                 when (val pending = st.pendingAction) {
                     is PendingAction.BuyProperty -> if (isHuman) {
@@ -164,6 +173,14 @@ private fun BankElHazzApp(vm: GameViewModel = viewModel()) {
                             state = st,
                             onBuy = { vm.onBuyPendingProperty() },
                             onSkip = { vm.onSkipPendingProperty() }
+                        )
+                    }
+
+                    PendingAction.ClubMembershipOffer -> if (isHuman) {
+                        ClubMembershipModal(
+                            state = st,
+                            onBuyMembership = { vm.onBuyClubMembership() },
+                            onPayEntry = { vm.onPayClubEntryFee() }
                         )
                     }
 
@@ -181,24 +198,22 @@ private fun BankElHazzApp(vm: GameViewModel = viewModel()) {
                         )
                     }
 
-                    PendingAction.JailOptions -> if (isHuman) {
-                        JailOptionsModal(
+                    is PendingAction.DirectSaleOffer -> {
+                        DirectSaleOfferModal(
+                            offer = pending,
                             state = st,
-                            onPayFine = { vm.onPayJailFine() },
-                            onUsePardon = { vm.onUseJailPardon() },
-                            onWaitOrRoll = { vm.onHumanJailWaitOrRoll() }
+                            onAccept = { vm.onAcceptDirectSale() },
+                            onDecline = { vm.onDeclineDirectSale() }
                         )
                     }
 
-                    is PendingAction.DebtResolution -> if (isHuman) {
-                        DebtResolutionModal(
-                            debt = pending,
+                    is PendingAction.SecretAuction -> {
+                        SecretAuctionModal(
+                            auction = pending,
                             state = st,
-                            onSellBuilding = { tileIdx -> vm.onSellBuilding(tileIdx) },
-                            onMortgage = { tileIdx -> vm.onMortgage(tileIdx) },
-                            onSellProperty = { tileIdx -> vm.onSellProperty(tileIdx) },
-                            onSettleDebt = { vm.onSettleDebt() },
-                            onDeclareBankruptcy = { vm.onDeclareBankruptcy() }
+                            onSubmitHumanBid = { bidderId, amount -> vm.onSubmitHumanAuctionBid(bidderId, amount) },
+                            onAcceptBid = { bidderId -> vm.onAcceptAuctionBid(bidderId) },
+                            onCancelAuction = { vm.onCancelAuction() }
                         )
                     }
 
@@ -230,16 +245,16 @@ private fun BankElHazzApp(vm: GameViewModel = viewModel()) {
                     PendingAction.None -> Unit
                 }
 
-                // Tapped tile Property Deed modal
                 inspectedTile?.let { tile ->
                     PropertyDeedModal(
                         tile = tile,
                         state = st,
-                        onBuild = { idx -> vm.onBuildCity(idx) },
-                        onSellBuilding = { idx -> vm.onSellBuilding(idx) },
+                        onBuildTier = { idx, tier -> vm.onBuildOrUpgradeCity(idx, tier) },
+                        onReturnBuilding = { idx -> vm.onReturnBuilding(idx) },
                         onMortgage = { idx -> vm.onMortgage(idx) },
                         onUnmortgage = { idx -> vm.onUnmortgage(idx) },
-                        onSellProperty = { idx -> vm.onSellProperty(idx) },
+                        onProposeDirectSale = { idx, buyerId, price -> vm.onProposeDirectSale(idx, buyerId, price) },
+                        onStartSecretAuction = { idx -> vm.onStartSecretAuction(idx) },
                         onDismiss = {
                             inspectedTile = null
                             vm.onModalClosed()
@@ -247,15 +262,14 @@ private fun BankElHazzApp(vm: GameViewModel = viewModel()) {
                     )
                 }
 
-                // Buildings & Assets management modal
                 if (showManageAssets) {
                     ManagePropertiesModal(
                         state = st,
-                        onBuild = { idx -> vm.onBuildCity(idx) },
-                        onSellBuilding = { idx -> vm.onSellBuilding(idx) },
+                        onBuildTier = { idx, tier -> vm.onBuildOrUpgradeCity(idx, tier) },
+                        onReturnBuilding = { idx -> vm.onReturnBuilding(idx) },
                         onMortgage = { idx -> vm.onMortgage(idx) },
                         onUnmortgage = { idx -> vm.onUnmortgage(idx) },
-                        onSellProperty = { idx -> vm.onSellProperty(idx) },
+                        onStartSecretAuction = { idx -> vm.onStartSecretAuction(idx) },
                         onDismiss = {
                             showManageAssets = false
                             vm.onModalClosed()
@@ -267,12 +281,10 @@ private fun BankElHazzApp(vm: GameViewModel = viewModel()) {
     }
 
     if (showRules) {
-        RulesDialog(
-            onDismiss = {
-                showRules = false
-                vm.onModalClosed()
-            }
-        )
+        RulesDialog(onDismiss = {
+            showRules = false
+            vm.onModalClosed()
+        })
     }
 
     if (showSettings) {

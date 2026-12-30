@@ -30,23 +30,23 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Apartment
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ConfirmationNumber
+import androidx.compose.material.icons.filled.DirectionsBus
 import androidx.compose.material.icons.filled.DirectionsCar
-import androidx.compose.material.icons.filled.DirectionsTransit
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Gavel
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.LocalGasStation
-import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.QuestionMark
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -83,12 +83,13 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.bankelhazz.data.BoardData
+import com.bankelhazz.engine.GameEngine
 import com.bankelhazz.model.BuildingTier
+import com.bankelhazz.model.CashPaymentBreakdown
 import com.bankelhazz.model.GameState
 import com.bankelhazz.model.LogEntry
 import com.bankelhazz.model.PendingAction
 import com.bankelhazz.model.Player
-import com.bankelhazz.model.PlayerType
 import com.bankelhazz.model.Tile
 import com.bankelhazz.model.TileType
 import com.bankelhazz.model.TurnPhase
@@ -97,6 +98,7 @@ import com.bankelhazz.ui.components.AnimatedLuxuryDice
 import com.bankelhazz.ui.components.ArabFlagBadge
 import com.bankelhazz.ui.components.BankElHazzEmblem
 import com.bankelhazz.ui.components.BuildingTierBadge
+import com.bankelhazz.ui.components.CashPaymentBanner
 import com.bankelhazz.ui.components.CuteCarToken
 import com.bankelhazz.ui.theme.BankColors
 import kotlinx.coroutines.delay
@@ -114,6 +116,7 @@ private val TrainNavyBottom = Color(0xFF13243E)
 fun GameBoardScreen(
     state: GameState,
     isDiceRolling: Boolean,
+    activePaymentBanner: CashPaymentBreakdown? = null,
     onRollDice: () -> Unit,
     onTileClick: (Tile) -> Unit,
     onOpenManageAssets: () -> Unit,
@@ -140,6 +143,7 @@ fun GameBoardScreen(
             LuxuryClockwiseBoard(
                 state = state,
                 isDiceRolling = isDiceRolling,
+                activePaymentBanner = activePaymentBanner,
                 onRollDice = onRollDice,
                 onTileClick = onTileClick,
                 onOpenManageAssets = onOpenManageAssets,
@@ -193,6 +197,7 @@ fun GameBoardScreen(
 private fun LuxuryClockwiseBoard(
     state: GameState,
     isDiceRolling: Boolean,
+    activePaymentBanner: CashPaymentBreakdown?,
     onRollDice: () -> Unit,
     onTileClick: (Tile) -> Unit,
     onOpenManageAssets: () -> Unit,
@@ -200,16 +205,11 @@ private fun LuxuryClockwiseBoard(
     onOpenSettings: () -> Unit,
     onToggleLog: () -> Unit
 ) {
-    // Explicit physical LTR layout ONLY for exact clockwise perimeter coordinates matching reference:
-    // Index 0 (البداية) Bottom-Left -> UP Left Column (1..6) -> Index 7 (نادي الحظ) Top-Left ->
-    // RIGHT Top Row (8..16) -> Index 17 (قطار الشرق السريع) Top-Right -> DOWN Right Column (18..23) ->
-    // Index 24 (السجن) Bottom-Right -> LEFT Bottom Row (25..33).
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val boardW = maxWidth
             val boardH = maxHeight
 
-            // Proportions tuned closely to reference image (11 columns x 8 rows)
             val cornerW = boardW * 0.132f
             val tileW = (boardW - cornerW * 2f) / 9f
             val cornerH = boardH * 0.165f
@@ -244,13 +244,13 @@ private fun LuxuryClockwiseBoard(
                         buildingTier = propState?.buildingTier ?: BuildingTier.NONE,
                         isMortgaged = propState?.isMortgaged == true,
                         isHighlighted = isHighlighted,
-                        clubPot = if (tile.type == TileType.CLUB && state.settings.clubFinesPotEnabled) state.clubFinesPot else 0,
+                        clubMemberCount = state.clubMemberIds.size,
                         onClick = { onTileClick(tile) }
                     )
                 }
             }
 
-            // Center Arena with ornate gold corner-notched frame (matching reference!)
+            // Center Arena with ornate gold corner-notched frame
             Box(
                 modifier = Modifier
                     .offset(x = cornerW, y = cornerH)
@@ -260,6 +260,7 @@ private fun LuxuryClockwiseBoard(
                 CenterArenaReferenceLayout(
                     state = state,
                     isDiceRolling = isDiceRolling,
+                    activePaymentBanner = activePaymentBanner,
                     onRollDice = onRollDice,
                     onOpenManageAssets = onOpenManageAssets,
                     onOpenRules = onOpenRules,
@@ -454,7 +455,7 @@ private fun ReferenceStyledTile(
     buildingTier: BuildingTier,
     isMortgaged: Boolean,
     isHighlighted: Boolean,
-    clubPot: Int,
+    clubMemberCount: Int,
     onClick: () -> Unit
 ) {
     val highlightBorder = if (isHighlighted) BankColors.GoldLight else GoldFrame.copy(alpha = 0.72f)
@@ -478,9 +479,9 @@ private fun ReferenceStyledTile(
 
             TileType.START -> StartCornerTile(isHighlighted = isHighlighted)
 
-            TileType.CLUB -> ClubCornerTile(clubPot = clubPot, isHighlighted = isHighlighted)
+            TileType.CLUB -> ClubCornerTile(memberCount = clubMemberCount, isHighlighted = isHighlighted)
 
-            TileType.TRAIN_UTILITY -> TrainCornerTile(isMortgaged = isMortgaged, isHighlighted = isHighlighted)
+            TileType.EXPRESS_BUS -> ExpressBusCornerTile(isHighlighted = isHighlighted)
 
             TileType.JAIL -> JailCornerTile(isHighlighted = isHighlighted)
 
@@ -501,7 +502,7 @@ private fun ReferenceStyledTile(
             TileType.CARD_CHOICE -> CardChoiceTile()
         }
 
-        // Subtle owner color strip / dot indicator
+        // Subtle owner color dot indicator
         if (owner != null) {
             Box(
                 modifier = Modifier
@@ -516,10 +517,6 @@ private fun ReferenceStyledTile(
     }
 }
 
-/**
- * Full-color-filled city tile matching the reference board image,
- * with darker inner accent strip, crisp white Arabic city name, warm cream/gold جنيه price, and Arab flag.
- */
 @Composable
 private fun CityTileBody(
     tile: Tile,
@@ -529,196 +526,99 @@ private fun CityTileBody(
     isHighlighted: Boolean
 ) {
     val baseColor = tile.colorGroup?.let { Color(it.hexColor) } ?: BankColors.Surface
-    val fillColor = if (isMortgaged) baseColor.copy(alpha = 0.38f) else baseColor
+    val useDark = tile.colorGroup?.useDarkText == true
+    val fillColor = if (isMortgaged) baseColor.copy(alpha = 0.42f) else baseColor
     val innerShade = Color(0x33000000)
-    val priceColor = if (tile.colorGroup?.isSoloGroup == true) Color(0xFFFFFBEB) else Color(0xFFFEF3C7)
+    val nameColor = if (useDark && !isMortgaged) Color(0xFF111827) else Color.White
+    val priceColor = when {
+        isMortgaged -> Color(0xFFFCA5A5)
+        useDark -> Color(0xFF1F2937)
+        else -> Color(0xFFFEF3C7)
+    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(
                 Brush.verticalGradient(
-                    colors = listOf(
-                        fillColor,
-                        fillColor.copy(alpha = 0.86f)
-                    )
+                    colors = listOf(fillColor, fillColor.copy(alpha = 0.88f))
                 )
             )
     ) {
-        // Darker inner-facing accent band (matches reference image's subtle bordered color band)
         when (edge) {
             TileEdge.LEFT -> Box(
-                modifier = Modifier
-                    .fillMaxHeight()
-                    .width(7.dp)
-                    .align(Alignment.CenterEnd) // Right edge faces Center Arena in physical LTR
-                    .background(innerShade)
+                modifier = Modifier.fillMaxHeight().width(7.dp).align(Alignment.CenterEnd).background(innerShade)
             )
             TileEdge.RIGHT -> Box(
-                modifier = Modifier
-                    .fillMaxHeight()
-                    .width(7.dp)
-                    .align(Alignment.CenterStart) // Left edge faces Center Arena
-                    .background(innerShade)
+                modifier = Modifier.fillMaxHeight().width(7.dp).align(Alignment.CenterStart).background(innerShade)
             )
             TileEdge.TOP -> Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(6.dp)
-                    .align(Alignment.BottomCenter)
-                    .background(innerShade)
+                modifier = Modifier.fillMaxWidth().height(6.dp).align(Alignment.BottomCenter).background(innerShade)
             )
             TileEdge.BOTTOM -> Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(7.dp)
-                    .align(Alignment.TopCenter)
-                    .background(innerShade)
+                modifier = Modifier.fillMaxWidth().height(7.dp).align(Alignment.TopCenter).background(innerShade)
             )
             TileEdge.CORNER -> Unit
         }
 
-        // Subtle golden glow wash when landed on
         if (isHighlighted) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color(0x28F59E0B))
-            )
+            Box(modifier = Modifier.fillMaxSize().background(Color(0x28F59E0B)))
         }
 
         when (edge) {
             TileEdge.LEFT -> {
-                // Flag on outer-left, Name + Price on inner-right (exact match to reference!)
                 Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(start = 4.dp, end = 9.dp, top = 2.dp, bottom = 2.dp),
+                    modifier = Modifier.fillMaxSize().padding(start = 4.dp, end = 9.dp, top = 2.dp, bottom = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         tile.flag?.let { ArabFlagBadge(flag = it, width = 18.dp, height = 12.dp) }
-                        if (buildingTier != BuildingTier.NONE) {
-                            BuildingTierBadge(tier = buildingTier, compact = true)
-                        }
+                        if (buildingTier != BuildingTier.NONE) BuildingTierBadge(tier = buildingTier, compact = true)
                     }
                     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            horizontalAlignment = Alignment.Start, // RTL start = right edge
-                            verticalArrangement = Arrangement.Center
-                        ) {
-                            Text(
-                                text = tile.name,
-                                color = Color.White,
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = 9.5.sp,
-                                lineHeight = 10.5.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = if (isMortgaged) "مرهون" else "${tile.price} جنيه",
-                                color = if (isMortgaged) Color(0xFFFCA5A5) else priceColor,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 7.8.sp,
-                                lineHeight = 9.sp,
-                                maxLines = 1
-                            )
+                        Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.Start, verticalArrangement = Arrangement.Center) {
+                            Text(tile.name, color = nameColor, fontWeight = FontWeight.ExtraBold, fontSize = 9.5.sp, lineHeight = 10.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(if (isMortgaged) "مرهون" else "${tile.price} جنيه", color = priceColor, fontWeight = FontWeight.Bold, fontSize = 7.8.sp, lineHeight = 9.sp, maxLines = 1)
                         }
                     }
                 }
             }
 
             TileEdge.RIGHT -> {
-                // Name + Price on inner-left, Flag on outer-right (exact match to reference!)
                 Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(start = 9.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                    modifier = Modifier.fillMaxSize().padding(start = 9.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            horizontalAlignment = Alignment.End, // RTL end = left edge
-                            verticalArrangement = Arrangement.Center
-                        ) {
-                            Text(
-                                text = tile.name,
-                                color = Color.White,
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = 9.2.sp,
-                                lineHeight = 10.5.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = if (isMortgaged) "مرهون" else "${tile.price} جنيه",
-                                color = if (isMortgaged) Color(0xFFFCA5A5) else priceColor,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 7.8.sp,
-                                lineHeight = 9.sp,
-                                maxLines = 1
-                            )
+                        Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.Center) {
+                            Text(tile.name, color = nameColor, fontWeight = FontWeight.ExtraBold, fontSize = 9.2.sp, lineHeight = 10.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(if (isMortgaged) "مرهون" else "${tile.price} جنيه", color = priceColor, fontWeight = FontWeight.Bold, fontSize = 7.8.sp, lineHeight = 9.sp, maxLines = 1)
                         }
                     }
                     Spacer(modifier = Modifier.width(3.dp))
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         tile.flag?.let { ArabFlagBadge(flag = it, width = 18.dp, height = 12.dp) }
-                        if (buildingTier != BuildingTier.NONE) {
-                            BuildingTierBadge(tier = buildingTier, compact = true)
-                        }
+                        if (buildingTier != BuildingTier.NONE) BuildingTierBadge(tier = buildingTier, compact = true)
                     }
                 }
             }
 
             else -> {
-                // Top & Bottom rows: Name at top, Price in middle, Flag centered at bottom (exact match!)
                 val topPad = if (edge == TileEdge.BOTTOM) 8.dp else 3.dp
                 val botPad = if (edge == TileEdge.TOP) 7.dp else 3.dp
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
                     Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(start = 2.dp, end = 2.dp, top = topPad, bottom = botPad),
+                        modifier = Modifier.fillMaxSize().padding(start = 2.dp, end = 2.dp, top = topPad, bottom = botPad),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text(
-                            text = tile.name,
-                            color = Color.White,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 8.4.sp,
-                            lineHeight = 9.5.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            textAlign = TextAlign.Center
-                        )
-                        Text(
-                            text = if (isMortgaged) "مرهون" else "${tile.price} جنيه",
-                            color = if (isMortgaged) Color(0xFFFCA5A5) else priceColor,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 7.4.sp,
-                            lineHeight = 8.5.sp,
-                            maxLines = 1
-                        )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
+                        Text(tile.name, color = nameColor, fontWeight = FontWeight.ExtraBold, fontSize = 8.4.sp, lineHeight = 9.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+                        Text(if (isMortgaged) "مرهون" else "${tile.price} جنيه", color = priceColor, fontWeight = FontWeight.Bold, fontSize = 7.4.sp, lineHeight = 8.5.sp, maxLines = 1)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                             tile.flag?.let { ArabFlagBadge(flag = it, width = 16.dp, height = 10.dp) }
-                            if (buildingTier != BuildingTier.NONE) {
-                                BuildingTierBadge(tier = buildingTier, compact = true)
-                            }
+                            if (buildingTier != BuildingTier.NONE) BuildingTierBadge(tier = buildingTier, compact = true)
                         }
                     }
                 }
@@ -727,26 +627,18 @@ private fun CityTileBody(
     }
 }
 
-/**
- * Bottom-Left Corner (Index 0): البداية — Golden-bronze panel with UPWARD arrow pointing toward القدس!
- */
 @Composable
 private fun StartCornerTile(isHighlighted: Boolean) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(listOf(CornerBronzeTop, CornerBronzeBottom))
-            )
+            .background(Brush.verticalGradient(listOf(CornerBronzeTop, CornerBronzeBottom)))
             .padding(4.dp)
     ) {
-        // L-shaped UPWARD gold arrow along left edge pointing UP toward القدس
         Canvas(modifier = Modifier.fillMaxSize()) {
             val w = size.width
             val h = size.height
             val arrowColor = Color(0xFFF6D377)
-
-            // Vertical upward shaft on left pointing straight UP toward القدس
             val shaftX = w * 0.16f
             val arrowPath = Path().apply {
                 moveTo(w * 0.84f, h * 0.86f)
@@ -754,12 +646,7 @@ private fun StartCornerTile(isHighlighted: Boolean) {
                 quadraticTo(shaftX, h * 0.86f, shaftX, h * 0.78f)
                 lineTo(shaftX, h * 0.16f)
             }
-            drawPath(
-                path = arrowPath,
-                color = arrowColor,
-                style = Stroke(width = 2.6f, cap = StrokeCap.Round, join = StrokeJoin.Round)
-            )
-            // Crisp upward arrowhead pointing straight UP to القدس
+            drawPath(path = arrowPath, color = arrowColor, style = Stroke(width = 2.6f, cap = StrokeCap.Round, join = StrokeJoin.Round))
             val head = Path().apply {
                 moveTo(shaftX, h * 0.06f)
                 lineTo(shaftX - 5.5f, h * 0.22f)
@@ -771,49 +658,48 @@ private fun StartCornerTile(isHighlighted: Boolean) {
 
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
             Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(start = 12.dp, bottom = 6.dp),
+                modifier = Modifier.fillMaxSize().padding(start = 12.dp, bottom = 6.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center
             ) {
-                Text(
-                    text = "البداية",
-                    color = Color(0xFFFFF3C4),
-                    fontWeight = FontWeight.ExtraBold,
-                    fontSize = 11.5.sp
-                )
-                Icon(
-                    imageVector = Icons.Default.DirectionsCar,
-                    contentDescription = "البداية",
-                    tint = Color(0xFFF6D377),
-                    modifier = Modifier.size(18.dp)
-                )
-                Text(
-                    text = "+200 جنيه",
-                    color = Color(0xFFFEF3C7),
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 7.5.sp
-                )
+                Text("البداية", color = Color(0xFFFFF3C4), fontWeight = FontWeight.ExtraBold, fontSize = 11.5.sp)
+                Icon(Icons.Default.DirectionsCar, contentDescription = "البداية", tint = Color(0xFFF6D377), modifier = Modifier.size(18.dp))
+                Text("+250 جنيه", color = Color(0xFFFEF3C7), fontWeight = FontWeight.Bold, fontSize = 7.5.sp)
             }
         }
-        if (isHighlighted) {
-            Box(modifier = Modifier.fillMaxSize().background(Color(0x22FFFFFF)))
-        }
+        if (isHighlighted) Box(modifier = Modifier.fillMaxSize().background(Color(0x22FFFFFF)))
     }
 }
 
-/**
- * Top-Left Corner (Index 7): نادي الحظ — Golden-bronze panel with trophy crest.
- */
 @Composable
-private fun ClubCornerTile(clubPot: Int, isHighlighted: Boolean) {
+private fun ClubCornerTile(memberCount: Int, isHighlighted: Boolean) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(listOf(CornerBronzeTop, CornerBronzeBottom))
-            )
+            .background(Brush.verticalGradient(listOf(CornerBronzeTop, CornerBronzeBottom)))
+            .padding(4.dp)
+    ) {
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+            Column(
+                modifier = Modifier.fillMaxSize(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Text("النادي", color = Color(0xFFFFF3C4), fontWeight = FontWeight.ExtraBold, fontSize = 11.sp, maxLines = 1)
+                Icon(Icons.Default.EmojiEvents, contentDescription = "النادي", tint = Color(0xFFF6D377), modifier = Modifier.size(21.dp))
+                Text("أعضاء $memberCount/2", color = Color(0xFFFEF3C7), fontWeight = FontWeight.ExtraBold, fontSize = 7.5.sp)
+            }
+        }
+        if (isHighlighted) Box(modifier = Modifier.fillMaxSize().background(Color(0x22FFFFFF)))
+    }
+}
+
+@Composable
+private fun ExpressBusCornerTile(isHighlighted: Boolean) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Brush.verticalGradient(listOf(TrainNavyTop, TrainNavyBottom)))
             .padding(4.dp)
     ) {
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
@@ -823,78 +709,18 @@ private fun ClubCornerTile(clubPot: Int, isHighlighted: Boolean) {
                 verticalArrangement = Arrangement.Center
             ) {
                 Text(
-                    text = "نادي الحظ",
-                    color = Color(0xFFFFF3C4),
-                    fontWeight = FontWeight.ExtraBold,
-                    fontSize = 10.5.sp,
-                    maxLines = 1
-                )
-                Icon(
-                    imageVector = Icons.Default.EmojiEvents,
-                    contentDescription = "نادي الحظ",
-                    tint = Color(0xFFF6D377),
-                    modifier = Modifier.size(22.dp)
-                )
-                if (clubPot > 0) {
-                    Text(
-                        text = "$clubPot جنيه",
-                        color = Color(0xFFFEF3C7),
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = 8.sp
-                    )
-                }
-            }
-        }
-        if (isHighlighted) {
-            Box(modifier = Modifier.fillMaxSize().background(Color(0x22FFFFFF)))
-        }
-    }
-}
-
-/**
- * Top-Right Corner (Index 17): قطار الشرق السريع — Deep navy blue with golden express train.
- */
-@Composable
-private fun TrainCornerTile(isMortgaged: Boolean, isHighlighted: Boolean) {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(
-                Brush.verticalGradient(listOf(TrainNavyTop, TrainNavyBottom))
-            )
-            .padding(4.dp)
-    ) {
-        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-            Column(
-                modifier = Modifier.fillMaxSize(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
-            ) {
-                Text(
-                    text = "قطار الشرق\nالسريع",
+                    text = "الأتوبيس\nالسريع",
                     color = GoldSoft,
                     fontWeight = FontWeight.ExtraBold,
                     fontSize = 9.sp,
                     lineHeight = 10.sp,
                     textAlign = TextAlign.Center
                 )
-                Icon(
-                    imageVector = Icons.Default.DirectionsTransit,
-                    contentDescription = "قطار الشرق السريع",
-                    tint = GoldSoft,
-                    modifier = Modifier.size(19.dp)
-                )
-                Text(
-                    text = if (isMortgaged) "مرهون" else "200 جنيه",
-                    color = if (isMortgaged) BankColors.Danger else Color(0xFFFEF3C7),
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 7.5.sp
-                )
+                Icon(Icons.Default.DirectionsBus, contentDescription = "الأتوبيس السريع", tint = GoldSoft, modifier = Modifier.size(19.dp))
+                Text("ضعف النرد", color = Color(0xFFFEF3C7), fontWeight = FontWeight.Bold, fontSize = 7.5.sp)
             }
         }
-        if (isHighlighted) {
-            Box(modifier = Modifier.fillMaxSize().background(Color(0x22F59E0B)))
-        }
+        if (isHighlighted) Box(modifier = Modifier.fillMaxSize().background(Color(0x22F59E0B)))
     }
 }
 
@@ -1129,6 +955,7 @@ private fun CardChoiceTile() {
 private fun CenterArenaReferenceLayout(
     state: GameState,
     isDiceRolling: Boolean,
+    activePaymentBanner: CashPaymentBreakdown?,
     onRollDice: () -> Unit,
     onOpenManageAssets: () -> Unit,
     onOpenRules: () -> Unit,
@@ -1136,12 +963,11 @@ private fun CenterArenaReferenceLayout(
     onToggleLog: () -> Unit
 ) {
     val activePlayer = state.currentPlayer
-    val isHumanTurn = !activePlayer.isBot && state.winnerId == null
+    val isHumanTurn = !activePlayer.isBot && state.winnerId == null && state.phase != TurnPhase.STARTING_WHEEL
     val canRollNow = isHumanTurn && state.phase == TurnPhase.WAITING_FOR_ROLL && state.pendingAction == PendingAction.None && !isDiceRolling
     val hasOwnedProps = state.properties.values.any { it.ownerId == activePlayer.id }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        // Inner dark slate radial feel + ornate gold border with corner notches
         Canvas(modifier = Modifier.fillMaxSize()) {
             val w = size.width
             val h = size.height
@@ -1152,31 +978,24 @@ private fun CenterArenaReferenceLayout(
                     radius = maxOf(w, h) * 0.65f
                 )
             )
-            // Outer thin gold frame
             drawRect(
                 color = GoldFrame.copy(alpha = 0.55f),
                 topLeft = Offset(1f, 1f),
                 size = Size(w - 2f, h - 2f),
                 style = Stroke(width = 1.1f)
             )
-            // Inner gold corner notches
             val n = 12f
             val notchColor = GoldFrame.copy(alpha = 0.72f)
-            // Top-left notch
             drawLine(notchColor, Offset(n, 0f), Offset(n, n), 1.1f)
             drawLine(notchColor, Offset(0f, n), Offset(n, n), 1.1f)
-            // Top-right notch
             drawLine(notchColor, Offset(w - n, 0f), Offset(w - n, n), 1.1f)
             drawLine(notchColor, Offset(w, n), Offset(w - n, n), 1.1f)
-            // Bottom-left notch
             drawLine(notchColor, Offset(n, h), Offset(n, h - n), 1.1f)
             drawLine(notchColor, Offset(0f, h - n), Offset(n, h - n), 1.1f)
-            // Bottom-right notch
             drawLine(notchColor, Offset(w - n, h), Offset(w - n, h - n), 1.1f)
             drawLine(notchColor, Offset(w, h - n), Offset(w - n, h - n), 1.1f)
         }
 
-        // Physical Left -> Center -> Right 3-column composition matching reference image!
         Row(
             modifier = Modifier
                 .fillMaxSize()
@@ -1184,72 +1003,83 @@ private fun CenterArenaReferenceLayout(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // LEFT COLUMN: Player Profile Cards (exact match to reference, zero clipping!)
+            // LEFT COLUMN: 2–6 Player Profile Cards (scrollable cleanly if 5–6 players)
             val playerColumnsCompact = state.players.size > 2
+            val leftColModifier = Modifier
+                .weight(0.84f)
+                .fillMaxHeight()
+                .then(if (state.players.size > 4) Modifier.verticalScroll(rememberScrollState()) else Modifier)
+
             Column(
-                modifier = Modifier
-                    .weight(0.82f)
-                    .fillMaxHeight(),
-                verticalArrangement = Arrangement.spacedBy(if (playerColumnsCompact) 4.dp else 6.dp, Alignment.CenterVertically),
+                modifier = leftColModifier,
+                verticalArrangement = Arrangement.spacedBy(if (playerColumnsCompact) 3.dp else 6.dp, Alignment.CenterVertically),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 state.players.forEach { p ->
                     val isCurrent = p.id == activePlayer.id && state.winnerId == null
                     val ownedCount = state.properties.values.count { it.ownerId == p.id }
+                    val isClubMember = p.id in state.clubMemberIds
                     ReferencePlayerProfileCard(
                         player = p,
                         ownedCount = ownedCount,
+                        isClubMember = isClubMember,
                         isCurrentTurn = isCurrent,
                         compact = playerColumnsCompact,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f, fill = false)
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
             }
 
-            // CENTER COLUMN: "رأس المال" Scoreboard (Top) + Circular Turn Indicator & Prominent Action Button (Bottom)
+            // CENTER COLUMN: "رأس المال" Scoreboard (Top) + Turn Ring & Roll Button (Bottom)
             Column(
                 modifier = Modifier
-                    .weight(1.16f)
+                    .weight(1.14f)
                     .fillMaxHeight(),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.SpaceBetween
             ) {
-                // Sleek "رأس المال" Scoreboard Panel (compact so Turn Ring + End Turn button always fit cleanly)
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                    val boardMod = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(Color(0xE6222832))
+                        .border(1.dp, Color(0xFF394252), RoundedCornerShape(9.dp))
+                        .padding(horizontal = 9.dp, vertical = 4.dp)
+                        .then(if (state.players.size > 4) Modifier.verticalScroll(rememberScrollState()) else Modifier)
+
                     Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(9.dp))
-                            .background(Color(0xE6222832))
-                            .border(1.dp, Color(0xFF394252), RoundedCornerShape(9.dp))
-                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = boardMod,
                         verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         Text(
                             text = "رأس المال",
                             color = BankColors.TextPrimary,
                             fontWeight = FontWeight.ExtraBold,
-                            fontSize = 11.5.sp,
-                            lineHeight = 13.sp,
+                            fontSize = 11.sp,
+                            lineHeight = 12.5.sp,
                             textAlign = TextAlign.Center,
                             modifier = Modifier.fillMaxWidth()
                         )
 
                         state.players.forEach { p ->
                             val target = state.settings.targetWealth.coerceAtLeast(1)
-                            val rawProgress = if (state.settings.winCondition == WinCondition.TARGET_WEALTH) {
-                                (p.cash.toFloat() / target.toFloat()).coerceIn(0f, 1f)
+                            val displayVal = if (state.settings.winCondition == WinCondition.RICHEST_NET_WORTH) {
+                                GameEngine.calculateNetWorth(state, p.id)
                             } else {
-                                if (p.isBankrupt) 0f else 1f
+                                p.cash
+                            }
+                            val rawProgress = if (state.settings.winCondition == WinCondition.RICHEST_NET_WORTH) {
+                                (displayVal.toFloat() / target.toFloat()).coerceIn(0f, 1f)
+                            } else {
+                                if (p.isBankrupt) 0f else (p.cash.toFloat() / (state.settings.startingCash * 2f).coerceAtLeast(1f)).coerceIn(0.08f, 1f)
                             }
                             val animProgress by animateFloatAsState(
                                 targetValue = rawProgress,
                                 animationSpec = tween(350),
                                 label = "score_prog_${p.id}"
                             )
-                            Column(verticalArrangement = Arrangement.spacedBy(1.5.dp)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1258,8 +1088,8 @@ private fun CenterArenaReferenceLayout(
                                     Text(
                                         text = p.name,
                                         color = if (p.isBankrupt) BankColors.TextMuted else BankColors.TextPrimary,
-                                        fontSize = 9.2.sp,
-                                        lineHeight = 11.sp,
+                                        fontSize = 8.8.sp,
+                                        lineHeight = 10.sp,
                                         fontWeight = if (p.id == activePlayer.id) FontWeight.ExtraBold else FontWeight.Medium,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
@@ -1267,68 +1097,58 @@ private fun CenterArenaReferenceLayout(
                                     Text(
                                         text = if (p.isBankrupt) "مفلس" else "${p.cash} جنيه",
                                         color = if (p.isBankrupt) BankColors.Danger else GoldSoft,
-                                        fontSize = 9.2.sp,
-                                        lineHeight = 11.sp,
+                                        fontSize = 8.8.sp,
+                                        lineHeight = 10.sp,
                                         fontWeight = FontWeight.Bold
                                     )
                                 }
                                 Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(4.dp)
-                                        .clip(RoundedCornerShape(2.dp))
-                                        .background(Color(0xFF13171E))
+                                    modifier = Modifier.fillMaxWidth().height(3.5.dp).clip(RoundedCornerShape(2.dp)).background(Color(0xFF13171E))
                                 ) {
                                     Box(
                                         modifier = Modifier
                                             .fillMaxHeight()
                                             .fillMaxWidth(animProgress)
                                             .clip(RoundedCornerShape(2.dp))
-                                            .background(
-                                                Brush.horizontalGradient(
-                                                    listOf(GoldFrame, GoldSoft)
-                                                )
-                                            )
+                                            .background(Brush.horizontalGradient(listOf(GoldFrame, GoldSoft)))
                                     )
                                 }
                             }
                         }
 
-                        val goalText = if (state.settings.winCondition == WinCondition.TARGET_WEALTH) {
-                            "المستهدف: ${state.settings.targetWealth} جنيه"
+                        val goalText = if (state.settings.winCondition == WinCondition.RICHEST_NET_WORTH) {
+                            "المستهدف (صافي): ${state.settings.targetWealth} جنيه"
                         } else {
                             "آخر لاعب غير مفلس"
                         }
                         Text(
                             text = goalText,
                             color = BankColors.TextPrimary,
-                            fontSize = 9.5.sp,
-                            lineHeight = 11.sp,
+                            fontSize = 9.sp,
+                            lineHeight = 10.5.sp,
                             fontWeight = FontWeight.Bold,
                             textAlign = TextAlign.Center,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 1.dp)
+                            modifier = Modifier.fillMaxWidth().padding(top = 1.dp)
                         )
                     }
                 }
+
+                Spacer(modifier = Modifier.height(3.dp))
 
                 // Circular Turn Ring ("دور [PlayerName]") + Roll / Pre-Roll Build Controls
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(56.dp)
+                                .size(54.dp)
                                 .clip(CircleShape)
                                 .background(Color(0xFF1D222B))
                                 .border(
                                     width = if (canRollNow) 2.2.dp else 1.6.dp,
-                                    brush = Brush.sweepGradient(
-                                        listOf(GoldSoft, GoldFrame, Color(0xFF423A27), GoldSoft)
-                                    ),
+                                    brush = Brush.sweepGradient(listOf(GoldSoft, GoldFrame, Color(0xFF423A27), GoldSoft)),
                                     shape = CircleShape
                                 )
                                 .clickable(enabled = canRollNow, onClick = onRollDice)
@@ -1336,18 +1156,12 @@ private fun CenterArenaReferenceLayout(
                             contentAlignment = Alignment.Center
                         ) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text(
-                                    text = "دور",
-                                    color = BankColors.TextPrimary,
-                                    fontSize = 9.5.sp,
-                                    lineHeight = 11.sp,
-                                    fontWeight = FontWeight.ExtraBold
-                                )
+                                Text("دور", color = BankColors.TextPrimary, fontSize = 9.sp, lineHeight = 10.5.sp, fontWeight = FontWeight.ExtraBold)
                                 Text(
                                     text = activePlayer.name,
                                     color = GoldSoft,
-                                    fontSize = 9.sp,
-                                    lineHeight = 10.5.sp,
+                                    fontSize = 8.8.sp,
+                                    lineHeight = 10.sp,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -1356,11 +1170,7 @@ private fun CenterArenaReferenceLayout(
                             }
                         }
 
-                        // Pre-roll Roll + Buildings buttons (turn auto-ends after action — no manual End Turn!)
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                             if (canRollNow) {
                                 if (hasOwnedProps) {
                                     OutlinedButton(
@@ -1369,7 +1179,7 @@ private fun CenterArenaReferenceLayout(
                                         border = BorderStroke(1.dp, GoldFrame),
                                         colors = ButtonDefaults.outlinedButtonColors(contentColor = GoldSoft),
                                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                                        modifier = Modifier.height(29.dp)
+                                        modifier = Modifier.height(28.dp)
                                     ) {
                                         Text("المباني", fontSize = 10.sp, fontWeight = FontWeight.Bold)
                                     }
@@ -1377,33 +1187,26 @@ private fun CenterArenaReferenceLayout(
                                 Button(
                                     onClick = onRollDice,
                                     shape = RoundedCornerShape(8.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = BankColors.Gold,
-                                        contentColor = BankColors.Background
-                                    ),
-                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
-                                    modifier = Modifier.height(29.dp)
+                                    colors = ButtonDefaults.buttonColors(containerColor = BankColors.Gold, contentColor = BankColors.Background),
+                                    contentPadding = PaddingValues(horizontal = 15.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(28.dp)
                                 ) {
-                                    Text(
-                                        text = if (state.consecutiveDoubles > 0) "ارمِ النرد مجدداً" else "ارمِ النرد",
-                                        fontSize = 10.5.sp,
-                                        fontWeight = FontWeight.ExtraBold
-                                    )
+                                    val rollLabel = when {
+                                        activePlayer.doubleNextRoll -> "ارمِ (×2 🚌)"
+                                        state.consecutiveDoubles > 0 -> "ارمِ النرد مجدداً"
+                                        else -> "ارمِ النرد"
+                                    }
+                                    Text(rollLabel, fontSize = 10.5.sp, fontWeight = FontWeight.ExtraBold)
                                 }
                             } else if (activePlayer.isBot) {
-                                Text(
-                                    text = "يفكر الذكاء الاصطناعي...",
-                                    color = GoldSoft,
-                                    fontSize = 9.5.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
+                                Text("يفكر الذكاء الاصطناعي...", color = GoldSoft, fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold)
                             }
                         }
                     }
                 }
             }
 
-            // RIGHT COLUMN: Neoclassical Golden "بنك الحظ" Emblem (Top) + 3D Ivory-Gold Dice (Bottom) + Compact Utility Icons
+            // RIGHT COLUMN: Toolbar + Bank Emblem + 3D Ivory-Gold Dice
             Column(
                 modifier = Modifier
                     .weight(1.04f)
@@ -1411,7 +1214,6 @@ private fun CenterArenaReferenceLayout(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.SpaceBetween
             ) {
-                // Quick unobtrusive luxury toolbar (Assets, Rules, Event Log) at top-right of Center Arena
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1425,14 +1227,9 @@ private fun CenterArenaReferenceLayout(
                     }
                 }
 
-                // Prominent Golden Bank Pediment Emblem
                 BankElHazzEmblem(compact = true)
 
-                // 3D Ivory-Cream & Gold Dice (tappable to roll!)
-                Box(
-                    modifier = Modifier.padding(bottom = 2.dp),
-                    contentAlignment = Alignment.Center
-                ) {
+                Box(modifier = Modifier.padding(bottom = 2.dp), contentAlignment = Alignment.Center) {
                     AnimatedLuxuryDice(
                         values = state.lastDiceValues,
                         isRolling = isDiceRolling,
@@ -1443,17 +1240,24 @@ private fun CenterArenaReferenceLayout(
                 }
             }
         }
+
+        // Non-blocking floating paper-money payment breakdown ("الدفع بالورق")
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+            CashPaymentBanner(
+                payment = activePaymentBanner,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 6.dp)
+            )
+        }
     }
 }
 
-/**
- * Luxury Player Profile Card on the left of Center Arena matching the attached reference image,
- * with clean compact padding so balances ("1200 جنيه", "1500 جنيه") never clip on phone screens.
- */
 @Composable
 private fun ReferencePlayerProfileCard(
     player: Player,
     ownedCount: Int,
+    isClubMember: Boolean,
     isCurrentTurn: Boolean,
     compact: Boolean,
     modifier: Modifier = Modifier
@@ -1463,52 +1267,52 @@ private fun ReferencePlayerProfileCard(
 
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
         if (compact) {
-            // Compact horizontal card for 3-4 players
             Row(
                 modifier = modifier
-                    .clip(RoundedCornerShape(9.dp))
+                    .clip(RoundedCornerShape(8.dp))
                     .background(if (isCurrentTurn) Color(0xFF232833) else Color(0xE61A1E26))
-                    .border(if (isCurrentTurn) 1.5.dp else 1.dp, borderColor, RoundedCornerShape(9.dp))
-                    .padding(horizontal = 6.dp, vertical = 3.dp),
+                    .border(if (isCurrentTurn) 1.5.dp else 1.dp, borderColor, RoundedCornerShape(8.dp))
+                    .padding(horizontal = 5.dp, vertical = 2.5.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Box(
                     modifier = Modifier
-                        .size(22.dp)
+                        .size(20.dp)
                         .clip(CircleShape)
                         .background(accent.copy(alpha = 0.22f))
-                        .border(1.4.dp, accent, CircleShape),
+                        .border(1.3.dp, accent, CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = if (player.isBot) Icons.Default.SmartToy else Icons.Default.Person,
-                        contentDescription = null,
-                        tint = accent,
-                        modifier = Modifier.size(13.dp)
-                    )
+                    Text(player.avatar.badgeEmoji, fontSize = 10.sp)
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = player.name,
                         color = if (player.isBankrupt) BankColors.TextMuted else BankColors.TextPrimary,
-                        fontSize = 9.sp,
-                        lineHeight = 10.5.sp,
+                        fontSize = 8.5.sp,
+                        lineHeight = 9.5.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = if (player.isBankrupt) "مفلس" else "${player.cash} جنيه",
+                        text = if (player.isBankrupt) "مفلس" else "${player.cash} ج",
                         color = if (player.isBankrupt) BankColors.Danger else GoldSoft,
-                        fontSize = 9.sp,
-                        lineHeight = 10.5.sp,
+                        fontSize = 8.5.sp,
+                        lineHeight = 9.5.sp,
                         fontWeight = FontWeight.ExtraBold
                     )
                 }
+                Row(horizontalArrangement = Arrangement.spacedBy(1.dp)) {
+                    if (player.safetyCards > 0) Text("🛡️", fontSize = 8.sp)
+                    if (player.bankPaysNextCards > 0) Text("🏦", fontSize = 8.sp)
+                    if (player.doubleNextRoll) Text("🚌", fontSize = 8.sp)
+                    if (isClubMember) Text("🏆", fontSize = 8.sp)
+                    if (player.inJail) Text("🔒", fontSize = 8.sp)
+                }
             }
         } else {
-            // Portrait luxury profile card for 2 players (unclipped balances on all phone heights!)
             Column(
                 modifier = modifier
                     .clip(RoundedCornerShape(10.dp))
@@ -1526,12 +1330,7 @@ private fun ReferencePlayerProfileCard(
                         .border(1.8.dp, accent, CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = if (player.isBot) Icons.Default.SmartToy else Icons.Default.Person,
-                        contentDescription = null,
-                        tint = accent,
-                        modifier = Modifier.size(16.dp)
-                    )
+                    Text(player.avatar.badgeEmoji, fontSize = 14.sp)
                 }
                 Text(
                     text = player.name,
@@ -1551,17 +1350,15 @@ private fun ReferencePlayerProfileCard(
                     maxLines = 1
                 )
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "$ownedCount أملاك",
-                        color = BankColors.TextSecondary,
-                        fontSize = 8.sp,
-                        lineHeight = 9.5.sp
-                    )
+                    Text("$ownedCount أملاك", color = BankColors.TextSecondary, fontSize = 8.sp, lineHeight = 9.5.sp)
+                    if (player.safetyCards > 0) Text("🛡️", fontSize = 8.sp)
+                    if (player.bankPaysNextCards > 0) Text("🏦", fontSize = 8.sp)
+                    if (player.doubleNextRoll) Text("🚌", fontSize = 8.sp)
+                    if (isClubMember) Text("🏆", fontSize = 8.sp)
                     if (player.inJail) Text("🔒", fontSize = 8.sp)
-                    if (player.jailPardonCards > 0) Text("★${player.jailPardonCards}", color = GoldSoft, fontSize = 8.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }

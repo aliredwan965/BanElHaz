@@ -3,10 +3,11 @@ package com.bankelhazz.viewmodel
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.bankelhazz.data.BoardData
 import com.bankelhazz.engine.GameEngine
 import com.bankelhazz.engine.MovePlan
+import com.bankelhazz.model.BuildingTier
 import com.bankelhazz.model.CardDeckType
+import com.bankelhazz.model.CashPaymentBreakdown
 import com.bankelhazz.model.GameSettings
 import com.bankelhazz.model.GameState
 import com.bankelhazz.model.PendingAction
@@ -30,18 +31,13 @@ data class GameUiState(
     val gameState: GameState? = null,
     val settings: GameSettings = GameSettings(),
     val savedGamePreview: GameState? = null,
+    val activePaymentBanner: CashPaymentBreakdown? = null,
     val isDiceRolling: Boolean = false,
     val isAnimatingMove: Boolean = false,
     val isAiRunning: Boolean = false,
-    val lastAiDebugNote: String = "",
     val isInGame: Boolean = false
 )
 
-/**
- * Owns all Bank El-Hazz game state, snappier step-by-step car movement animation,
- * auto-save persistence, and a rock-solid viewModelScope AI turn runner guarded by
- * a Mutex + Job with try/finally cleanup so AI turns never get cancelled or stuck.
- */
 class GameViewModel(application: Application) : AndroidViewModel(application) {
 
     private val storage = LocalStorage(application)
@@ -57,10 +53,12 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     val uiState: StateFlow<GameUiState> = _uiState.asStateFlow()
 
     private var lastConfigs: List<PlayerSetupConfig> = emptyList()
+    private var lastShownPaymentId: Long = -1L
     private val aiMutex = Mutex()
     private var aiJob: Job? = null
     private var moveJob: Job? = null
     private var autoEndJob: Job? = null
+    private var paymentBannerJob: Job? = null
 
     init {
         syncFeedbackSettings(_uiState.value.settings)
@@ -78,10 +76,24 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         moveJob = null
         autoEndJob?.cancel()
         autoEndJob = null
-        _uiState.update { it.copy(isDiceRolling = false, isAnimatingMove = false, isAiRunning = false) }
+        paymentBannerJob?.cancel()
+        paymentBannerJob = null
+        _uiState.update {
+            it.copy(
+                isDiceRolling = false,
+                isAnimatingMove = false,
+                isAiRunning = false,
+                activePaymentBanner = null
+            )
+        }
     }
 
     private fun commitGameState(newState: GameState, persist: Boolean = true) {
+        val payment = newState.lastPayment
+        if (payment != null && payment.id != lastShownPaymentId) {
+            lastShownPaymentId = payment.id
+            showPaymentBanner(payment)
+        }
         _uiState.update {
             it.copy(
                 gameState = newState,
@@ -97,6 +109,17 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun showPaymentBanner(payment: CashPaymentBreakdown) {
+        paymentBannerJob?.cancel()
+        _uiState.update { it.copy(activePaymentBanner = payment) }
+        paymentBannerJob = viewModelScope.launch {
+            delay(PAYMENT_BANNER_MS)
+            _uiState.update { cur ->
+                if (cur.activePaymentBanner?.id == payment.id) cur.copy(activePaymentBanner = null) else cur
+            }
+        }
+    }
+
     // ==================== SESSION LIFECYCLE ====================
 
     fun startNewGame(configs: List<PlayerSetupConfig>, newSettings: GameSettings) {
@@ -105,7 +128,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         storage.saveSettings(newSettings)
         syncFeedbackSettings(newSettings)
 
-        val fresh = GameEngine.createNewGame(configs, newSettings)
+        val fresh = GameEngine.createNewGame(configs, newSettings, skipStartingWheel = false)
         storage.saveGame(fresh)
         _uiState.update {
             it.copy(
@@ -117,6 +140,15 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 isInGame = true
             )
         }
+    }
+
+    fun onStartingWheelFinished(selectedPlayerIndex: Int) {
+        val st = _uiState.value.gameState ?: return
+        if (st.phase != TurnPhase.STARTING_WHEEL) return
+        sound.playCoin()
+        haptics.important()
+        val ready = GameEngine.selectStartingPlayer(st, selectedPlayerIndex)
+        commitGameState(ready)
         maybeRunAiTurn()
     }
 
@@ -144,7 +176,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         val current = _uiState.value.gameState ?: return
         val configs = lastConfigs.ifEmpty {
             current.players.map {
-                PlayerSetupConfig(it.name, it.type, it.tokenStyle, it.isBot)
+                PlayerSetupConfig(it.name, it.type, it.tokenStyle, it.avatar, it.isBot)
             }
         }
         startNewGame(configs, current.settings)
@@ -228,6 +260,23 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         scheduleAutoEndTurnIfNeeded()
     }
 
+    fun onBuyClubMembership() {
+        val st = _uiState.value.gameState ?: return
+        if (st.currentPlayer.isBot) return
+        sound.playCoin()
+        haptics.important()
+        commitGameState(GameEngine.buyClubMembership(st))
+        scheduleAutoEndTurnIfNeeded()
+    }
+
+    fun onPayClubEntryFee() {
+        val st = _uiState.value.gameState ?: return
+        if (st.currentPlayer.isBot) return
+        haptics.tap()
+        commitGameState(GameEngine.payClubEntryFee(st))
+        scheduleAutoEndTurnIfNeeded()
+    }
+
     fun onChooseCardDeck(deck: CardDeckType) {
         val st = _uiState.value.gameState ?: return
         if (st.currentPlayer.isBot) return
@@ -245,62 +294,6 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         scheduleAutoEndTurnIfNeeded()
     }
 
-    fun onPayJailFine() {
-        val st = _uiState.value.gameState ?: return
-        if (st.currentPlayer.isBot) return
-        sound.playCoin()
-        haptics.tap()
-        commitGameState(GameEngine.payJailFine(st))
-        scheduleAutoEndTurnIfNeeded()
-    }
-
-    fun onUseJailPardon() {
-        val st = _uiState.value.gameState ?: return
-        if (st.currentPlayer.isBot) return
-        sound.playCoin()
-        haptics.important()
-        commitGameState(GameEngine.useJailPardonCard(st))
-        scheduleAutoEndTurnIfNeeded()
-    }
-
-    fun onHumanJailWaitOrRoll() {
-        val ui = _uiState.value
-        val st = ui.gameState ?: return
-        if (ui.isAnimatingMove || ui.isDiceRolling || st.currentPlayer.isBot) return
-        haptics.tap()
-        val outcome = GameEngine.tryJailWaitOrRoll(st)
-        val plan = outcome.movePlan
-        if (plan != null && plan.steps.isNotEmpty()) {
-            moveJob?.cancel()
-            moveJob = viewModelScope.launch {
-                animateMoveAndResolve(outcome.state, plan)
-                scheduleAutoEndTurnIfNeeded()
-            }
-        } else {
-            sound.playPenalty()
-            commitGameState(outcome.state)
-            scheduleAutoEndTurnIfNeeded()
-        }
-    }
-
-    fun onSettleDebt() {
-        val st = _uiState.value.gameState ?: return
-        if (st.currentPlayer.isBot) return
-        sound.playCoin()
-        haptics.important()
-        commitGameState(GameEngine.settlePendingDebt(st))
-        scheduleAutoEndTurnIfNeeded()
-    }
-
-    fun onDeclareBankruptcy() {
-        val st = _uiState.value.gameState ?: return
-        if (st.currentPlayer.isBot) return
-        sound.playPenalty()
-        haptics.important()
-        commitGameState(GameEngine.declareBankruptcy(st))
-        scheduleAutoEndTurnIfNeeded()
-    }
-
     fun onDismissInfoNotice() {
         val st = _uiState.value.gameState ?: return
         if (st.currentPlayer.isBot) return
@@ -309,15 +302,93 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         scheduleAutoEndTurnIfNeeded()
     }
 
-    /**
-     * Automatically advances the turn after a human completes their tile action:
-     * - Doubles in 2-Dice mode (not jailed): resets immediately to WAITING_FOR_ROLL for another roll.
-     * - Otherwise: waits ~400ms smoothly, calls endTurn(), and triggers maybeRunAiTurn().
-     */
+    // ==================== BUILDING, MORTGAGE, DIRECT SALE & SECRET AUCTION ====================
+
+    fun onBuildOrUpgradeCity(tileIndex: Int, targetTier: BuildingTier) {
+        val st = _uiState.value.gameState ?: return
+        if (st.currentPlayer.isBot) return
+        sound.playBuild()
+        haptics.important()
+        commitGameState(GameEngine.buildOrUpgradeCity(st, st.currentPlayer.id, tileIndex, targetTier))
+    }
+
+    fun onReturnBuilding(tileIndex: Int) {
+        val st = _uiState.value.gameState ?: return
+        if (st.currentPlayer.isBot) return
+        sound.playCoin()
+        commitGameState(GameEngine.returnBuildingToBank(st, st.currentPlayer.id, tileIndex))
+    }
+
+    fun onMortgage(tileIndex: Int) {
+        val st = _uiState.value.gameState ?: return
+        if (st.currentPlayer.isBot) return
+        sound.playCoin()
+        commitGameState(GameEngine.mortgageProperty(st, st.currentPlayer.id, tileIndex))
+    }
+
+    fun onUnmortgage(tileIndex: Int) {
+        val st = _uiState.value.gameState ?: return
+        if (st.currentPlayer.isBot) return
+        sound.playCoin()
+        commitGameState(GameEngine.unmortgageProperty(st, st.currentPlayer.id, tileIndex))
+    }
+
+    fun onProposeDirectSale(tileIndex: Int, buyerId: Int, price: Int) {
+        val st = _uiState.value.gameState ?: return
+        if (st.currentPlayer.isBot) return
+        haptics.tap()
+        commitGameState(GameEngine.proposeDirectSale(st, st.currentPlayer.id, tileIndex, buyerId, price))
+    }
+
+    fun onAcceptDirectSale() {
+        val st = _uiState.value.gameState ?: return
+        sound.playCoin()
+        haptics.important()
+        commitGameState(GameEngine.acceptDirectSale(st))
+    }
+
+    fun onDeclineDirectSale() {
+        val st = _uiState.value.gameState ?: return
+        haptics.tap()
+        commitGameState(GameEngine.declineDirectSale(st))
+    }
+
+    fun onStartSecretAuction(tileIndex: Int) {
+        val st = _uiState.value.gameState ?: return
+        if (st.currentPlayer.isBot) return
+        haptics.important()
+        commitGameState(GameEngine.startSecretAuction(st, st.currentPlayer.id, tileIndex))
+    }
+
+    fun onSubmitHumanAuctionBid(bidderId: Int, bidAmount: Int) {
+        val st = _uiState.value.gameState ?: return
+        haptics.tap()
+        commitGameState(GameEngine.submitHumanAuctionBid(st, bidderId, bidAmount))
+    }
+
+    fun onAcceptAuctionBid(winningBidderId: Int) {
+        val st = _uiState.value.gameState ?: return
+        sound.playCoin()
+        haptics.important()
+        commitGameState(GameEngine.acceptAuctionBid(st, winningBidderId))
+    }
+
+    fun onCancelAuction() {
+        val st = _uiState.value.gameState ?: return
+        haptics.tap()
+        commitGameState(GameEngine.cancelAuction(st))
+    }
+
+    fun onModalClosed() {
+        scheduleAutoEndTurnIfNeeded()
+    }
+
+    // ==================== AUTO-END TURN ====================
+
     private fun scheduleAutoEndTurnIfNeeded() {
         val ui = _uiState.value
         val st = ui.gameState ?: return
-        if (!ui.isInGame || st.winnerId != null || st.phase == TurnPhase.GAME_OVER) return
+        if (!ui.isInGame || st.winnerId != null || st.phase == TurnPhase.GAME_OVER || st.phase == TurnPhase.STARTING_WHEEL) return
         if (st.currentPlayer.isBot) {
             maybeRunAiTurn()
             return
@@ -345,52 +416,8 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun onBuildCity(tileIndex: Int) {
-        val st = _uiState.value.gameState ?: return
-        if (st.currentPlayer.isBot) return
-        sound.playBuild()
-        haptics.important()
-        commitGameState(GameEngine.buildOnCity(st, st.currentPlayer.id, tileIndex))
-    }
-
-    fun onSellBuilding(tileIndex: Int) {
-        val st = _uiState.value.gameState ?: return
-        if (st.currentPlayer.isBot) return
-        sound.playCoin()
-        commitGameState(GameEngine.sellBuilding(st, st.currentPlayer.id, tileIndex))
-    }
-
-    fun onMortgage(tileIndex: Int) {
-        val st = _uiState.value.gameState ?: return
-        if (st.currentPlayer.isBot) return
-        sound.playCoin()
-        commitGameState(GameEngine.mortgageProperty(st, st.currentPlayer.id, tileIndex))
-    }
-
-    fun onUnmortgage(tileIndex: Int) {
-        val st = _uiState.value.gameState ?: return
-        if (st.currentPlayer.isBot) return
-        sound.playCoin()
-        commitGameState(GameEngine.unmortgageProperty(st, st.currentPlayer.id, tileIndex))
-    }
-
-    fun onSellProperty(tileIndex: Int) {
-        val st = _uiState.value.gameState ?: return
-        if (st.currentPlayer.isBot) return
-        sound.playPenalty()
-        commitGameState(GameEngine.sellPropertyToBank(st, st.currentPlayer.id, tileIndex))
-    }
-
-    fun onModalClosed() {
-        scheduleAutoEndTurnIfNeeded()
-    }
-
     // ==================== SNAPPY STEP-BY-STEP MOVEMENT ====================
 
-    /**
-     * Animates dice roll + snappy tile-to-tile car movement (~180ms glide + ~30ms pause per tile)
-     * followed by ~200ms post-landing pause before resolving the tile & opening modals.
-     */
     private suspend fun animateMoveAndResolve(baseState: GameState, plan: MovePlan): GameState {
         _uiState.update { it.copy(isDiceRolling = true, isAnimatingMove = true) }
         return try {
@@ -410,7 +437,6 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 delay(STEP_GLIDE_MS + STEP_PAUSE_MS)
             }
 
-            // Brief ~200ms pause so the player clearly sees where the car stopped
             delay(POST_LANDING_PAUSE_MS)
 
             val resolved = GameEngine.resolveLanding(cur, passedStart = plan.passedStart)
@@ -418,10 +444,6 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
 
             when (resolved.pendingAction) {
                 is PendingAction.CardDrawn, PendingAction.ChooseCardDeck -> sound.playCard()
-                is PendingAction.DebtResolution -> {
-                    sound.playPenalty()
-                    haptics.important()
-                }
                 else -> Unit
             }
             resolved
@@ -432,44 +454,19 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
 
     // ==================== VIEWMODELSCOPE AI TURN RUNNER ====================
 
-    /**
-     * Directly triggers the automated AI turn loop inside viewModelScope whenever
-     * it is an AI player's turn. Guarded by aiJob + aiMutex with try/finally cleanup
-     * so AI turns survive UI recompositions and never freeze or wait for human taps.
-     */
     fun maybeRunAiTurn() {
         val ui = _uiState.value
-        val st = ui.gameState
-        if (st == null) {
-            _uiState.update { it.copy(lastAiDebugNote = "skip:nullState") }
-            return
-        }
-        if (!ui.isInGame || st.winnerId != null || st.phase == TurnPhase.GAME_OVER) {
-            _uiState.update { it.copy(lastAiDebugNote = "skip:notInGameOrOver") }
-            return
-        }
-        if (!st.currentPlayer.isBot) {
-            _uiState.update { it.copy(lastAiDebugNote = "humanTurn") }
-            return
-        }
-        if (aiJob?.isActive == true) {
-            _uiState.update { it.copy(lastAiDebugNote = "skip:aiJobActive") }
-            return
-        }
+        val st = ui.gameState ?: return
+        if (!ui.isInGame || st.winnerId != null || st.phase == TurnPhase.GAME_OVER || st.phase == TurnPhase.STARTING_WHEEL) return
+        if (!st.currentPlayer.isBot) return
+        if (aiJob?.isActive == true) return
 
-        _uiState.update { it.copy(isAiRunning = true, lastAiDebugNote = "aiLaunching") }
+        _uiState.update { it.copy(isAiRunning = true) }
 
         aiJob = viewModelScope.launch {
             aiMutex.withLock {
                 try {
-                    _uiState.update {
-                        it.copy(
-                            isDiceRolling = false,
-                            isAnimatingMove = false,
-                            isAiRunning = true,
-                            lastAiDebugNote = "aiLoopStart"
-                        )
-                    }
+                    _uiState.update { it.copy(isDiceRolling = false, isAnimatingMove = false, isAiRunning = true) }
 
                     var lastProcessedTurnKey = -1
                     var guardSteps = 0
@@ -478,10 +475,9 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                         guardSteps++
                         val curUi = _uiState.value
                         val cur = curUi.gameState ?: break
-                        if (!curUi.isInGame || cur.winnerId != null || cur.phase == TurnPhase.GAME_OVER) break
+                        if (!curUi.isInGame || cur.winnerId != null || cur.phase == TurnPhase.GAME_OVER || cur.phase == TurnPhase.STARTING_WHEEL) break
                         if (!cur.currentPlayer.isBot) break
 
-                        // Pause briefly at the start of each new AI turn / extra turn so user sees turn switch
                         val turnKey = cur.currentPlayerIndex * 100_000 + cur.turnCounter
                         if (turnKey != lastProcessedTurnKey) {
                             lastProcessedTurnKey = turnKey
@@ -494,32 +490,6 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                         val player = latest.currentPlayer
 
                         when (val pending = latest.pendingAction) {
-                            PendingAction.JailOptions -> {
-                                when {
-                                    player.jailPardonCards > 0 -> {
-                                        sound.playCoin()
-                                        commitGameState(GameEngine.useJailPardonCard(latest))
-                                        delay(350L)
-                                    }
-                                    player.cash >= BoardData.JAIL_FINE -> {
-                                        sound.playCoin()
-                                        commitGameState(GameEngine.payJailFine(latest))
-                                        delay(350L)
-                                    }
-                                    else -> {
-                                        val outcome = GameEngine.tryJailWaitOrRoll(latest)
-                                        val plan = outcome.movePlan
-                                        if (plan != null && plan.steps.isNotEmpty()) {
-                                            animateMoveAndResolve(outcome.state, plan)
-                                        } else {
-                                            sound.playPenalty()
-                                            commitGameState(outcome.state)
-                                            delay(400L)
-                                        }
-                                    }
-                                }
-                            }
-
                             is PendingAction.BuyProperty -> {
                                 delay(350L)
                                 if (GameEngine.shouldAiBuyProperty(latest, pending.tileIndex)) {
@@ -528,7 +498,18 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                                 } else {
                                     commitGameState(GameEngine.skipPendingProperty(latest))
                                 }
-                                delay(300L)
+                                delay(280L)
+                            }
+
+                            PendingAction.ClubMembershipOffer -> {
+                                delay(350L)
+                                if (GameEngine.shouldAiBuyClubMembership(latest)) {
+                                    sound.playCoin()
+                                    commitGameState(GameEngine.buyClubMembership(latest))
+                                } else {
+                                    commitGameState(GameEngine.payClubEntryFee(latest))
+                                }
+                                delay(280L)
                             }
 
                             PendingAction.ChooseCardDeck -> {
@@ -538,7 +519,6 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                             }
 
                             is PendingAction.CardDrawn -> {
-                                // Show readable card dialog briefly, apply effect, and auto-dismiss
                                 delay(AI_CARD_READ_DELAY_MS)
                                 val prevPos = player.position
                                 val afterCard = GameEngine.executePendingCard(latest)
@@ -548,7 +528,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                                     sound.playStep()
                                     delay(350L)
                                 } else {
-                                    delay(250L)
+                                    delay(220L)
                                 }
                             }
 
@@ -558,11 +538,9 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                                 delay(200L)
                             }
 
-                            is PendingAction.DebtResolution -> {
-                                delay(400L)
-                                sound.playPenalty()
-                                commitGameState(GameEngine.resolveAiDebt(latest))
-                                delay(300L)
+                            is PendingAction.DirectSaleOffer, is PendingAction.SecretAuction -> {
+                                // Human trade modals pause AI until resolved
+                                break
                             }
 
                             is PendingAction.GameOver -> break
@@ -586,35 +564,28 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                                     }
 
                                     TurnPhase.POST_ACTION -> {
-                                        delay(320L)
+                                        delay(300L)
                                         val managed = GameEngine.performAiPostActionManagement(latest)
                                         if (managed != latest) {
                                             sound.playBuild()
                                             commitGameState(managed)
-                                            delay(320L)
+                                            delay(300L)
                                         }
                                         val ended = GameEngine.endTurn(managed)
                                         commitGameState(ended)
-                                        // Loop continues automatically if AI got doubles OR next player is also AI!
                                     }
 
                                     TurnPhase.MOVING, TurnPhase.RESOLVING_TILE -> {
                                         commitGameState(latest.copy(phase = TurnPhase.POST_ACTION))
                                     }
 
-                                    TurnPhase.GAME_OVER -> break
+                                    TurnPhase.STARTING_WHEEL, TurnPhase.GAME_OVER -> break
                                 }
                             }
                         }
                     }
-                    _uiState.update { it.copy(lastAiDebugNote = "aiDone:$guardSteps") }
                 } catch (ce: CancellationException) {
-                    _uiState.update { it.copy(lastAiDebugNote = "aiCancelled") }
                     throw ce
-                } catch (t: Throwable) {
-                    _uiState.update {
-                        it.copy(lastAiDebugNote = "ERR:${t::class.simpleName}:${t.message?.take(28)}")
-                    }
                 } finally {
                     _uiState.update {
                         it.copy(
@@ -629,12 +600,13 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     companion object {
-        const val DICE_ROLL_MS = 320L
+        const val DICE_ROLL_MS = 300L
         const val STEP_GLIDE_MS = 180L
         const val STEP_PAUSE_MS = 30L
         const val POST_LANDING_PAUSE_MS = 200L
         const val AUTO_END_TURN_DELAY_MS = 400L
-        const val AI_TURN_START_DELAY_MS = 550L
-        const val AI_CARD_READ_DELAY_MS = 1350L
+        const val AI_TURN_START_DELAY_MS = 500L
+        const val AI_CARD_READ_DELAY_MS = 1300L
+        const val PAYMENT_BANNER_MS = 2000L
     }
 }

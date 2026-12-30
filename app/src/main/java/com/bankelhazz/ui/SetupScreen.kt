@@ -28,8 +28,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -47,6 +45,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.bankelhazz.model.AvatarStyle
 import com.bankelhazz.model.DiceMode
 import com.bankelhazz.model.GameSettings
 import com.bankelhazz.model.PlayerSetupConfig
@@ -63,17 +62,40 @@ fun SetupScreen(
     onStartGame: (List<PlayerSetupConfig>, GameSettings) -> Unit
 ) {
     var playerCount by remember { mutableIntStateOf(2) }
-    val defaultNames = remember { listOf("لاعب 1", "نبيه (AI)", "سلمى (AI)", "طارق (AI)") }
-    val playerNames = remember { mutableStateListOf("لاعب 1", "نبيه (AI)", "سلمى (AI)", "طارق (AI)") }
+    val defaultNames = remember {
+        listOf("لاعب 1", "نبيه (AI)", "سلمى (AI)", "طارق (AI)", "ليلى (AI)", "كريم (AI)")
+    }
+    val playerNames = remember {
+        mutableStateListOf("لاعب 1", "نبيه (AI)", "سلمى (AI)", "طارق (AI)", "ليلى (AI)", "كريم (AI)")
+    }
     val playerTypes = remember {
-        mutableStateListOf(PlayerType.HUMAN, PlayerType.AI, PlayerType.AI, PlayerType.AI)
+        mutableStateListOf(
+            PlayerType.HUMAN,
+            PlayerType.AI,
+            PlayerType.AI,
+            PlayerType.AI,
+            PlayerType.AI,
+            PlayerType.AI
+        )
     }
     val playerTokens = remember {
         mutableStateListOf(
             TokenStyle.GOLD_CROWN,
             TokenStyle.CYAN_COMPASS,
             TokenStyle.RUBY_DIAMOND,
-            TokenStyle.EMERALD_STAR
+            TokenStyle.EMERALD_STAR,
+            TokenStyle.SAPPHIRE_SHIELD,
+            TokenStyle.AMETHYST_CREST
+        )
+    }
+    val playerAvatars = remember {
+        mutableStateListOf(
+            AvatarStyle.ENTREPRENEUR,
+            AvatarStyle.ROBOT_AI,
+            AvatarStyle.INVESTOR,
+            AvatarStyle.CAPTAIN,
+            AvatarStyle.ARCHITECT,
+            AvatarStyle.DIPLOMAT
         )
     }
 
@@ -81,7 +103,6 @@ fun SetupScreen(
     var startingCash by remember { mutableIntStateOf(initialSettings.startingCash) }
     var winCondition by remember { mutableStateOf(initialSettings.winCondition) }
     var targetWealth by remember { mutableIntStateOf(initialSettings.targetWealth) }
-    var clubFinesPot by remember { mutableStateOf(initialSettings.clubFinesPotEnabled) }
 
     val allNamesValid = (0 until playerCount).all { playerNames[it].trim().isNotEmpty() }
 
@@ -89,7 +110,7 @@ fun SetupScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(BankColors.Background)
-            .padding(horizontal = 20.dp, vertical = 14.dp)
+            .padding(horizontal = 18.dp, vertical = 12.dp)
     ) {
         // Header bar
         Row(
@@ -112,7 +133,7 @@ fun SetupScreen(
                 Text(
                     text = "إعداد اللعبة",
                     color = BankColors.Gold,
-                    fontSize = 20.sp,
+                    fontSize = 19.sp,
                     fontWeight = FontWeight.ExtraBold
                 )
             }
@@ -124,6 +145,7 @@ fun SetupScreen(
                             name = playerNames[idx].trim().ifEmpty { defaultNames[idx] },
                             type = playerTypes[idx],
                             tokenStyle = playerTokens[idx],
+                            avatar = playerAvatars[idx],
                             isAi = (playerTypes[idx] == PlayerType.AI)
                         )
                     }
@@ -131,8 +153,7 @@ fun SetupScreen(
                         startingCash = startingCash,
                         diceMode = diceMode,
                         winCondition = winCondition,
-                        targetWealth = targetWealth,
-                        clubFinesPotEnabled = clubFinesPot
+                        targetWealth = targetWealth
                     )
                     onStartGame(configs, finalSettings)
                 },
@@ -144,32 +165,32 @@ fun SetupScreen(
                     disabledContainerColor = BankColors.Border,
                     disabledContentColor = BankColors.TextMuted
                 ),
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 22.dp, vertical = 10.dp)
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 20.dp, vertical = 9.dp)
             ) {
                 Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("ابدأ اللعب", fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
+                Text("تدوير عجلة البداية", fontWeight = FontWeight.ExtraBold, fontSize = 13.5.sp)
             }
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(10.dp))
 
         // Main 2-column content
         Row(
             modifier = Modifier.fillMaxSize(),
-            horizontalArrangement = Arrangement.spacedBy(16.dp)
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Right column (RTL): Players configuration
+            // Right column (RTL): 2–6 Players configuration
             Column(
                 modifier = Modifier
-                    .weight(1.15f)
+                    .weight(1.22f)
                     .fillMaxHeight()
                     .clip(RoundedCornerShape(14.dp))
                     .background(BankColors.Surface)
                     .border(1.dp, BankColors.Border, RoundedCornerShape(14.dp))
-                    .padding(14.dp)
+                    .padding(12.dp)
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -177,15 +198,15 @@ fun SetupScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "عدد اللاعبين",
+                        text = "عدد اللاعبين (2–6)",
                         color = BankColors.GoldLight,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp
+                        fontSize = 13.5.sp
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(2, 3, 4).forEach { count ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        listOf(2, 3, 4, 5, 6).forEach { count ->
                             SegmentedChoiceChip(
-                                label = "$count لاعبين",
+                                label = "$count",
                                 selected = playerCount == count,
                                 onClick = { playerCount = count }
                             )
@@ -194,9 +215,9 @@ fun SetupScreen(
                 }
 
                 Text(
-                    text = "انقر على رمز اللاعب لتغيير لونه، وأدخل الاسم المخصص:",
+                    text = "انقر على السيارة لتغيير اللون، وعلى الشخصية لتغيير الأفاتار:",
                     color = BankColors.TextSecondary,
-                    fontSize = 11.sp
+                    fontSize = 10.5.sp
                 )
 
                 for (index in 0 until playerCount) {
@@ -205,6 +226,7 @@ fun SetupScreen(
                         name = playerNames[index],
                         type = playerTypes[index],
                         token = playerTokens[index],
+                        avatar = playerAvatars[index],
                         onNameChange = { playerNames[index] = it },
                         onTypeChange = { newType ->
                             playerTypes[index] = newType
@@ -218,6 +240,11 @@ fun SetupScreen(
                             val allTokens = TokenStyle.entries
                             val nextIdx = (allTokens.indexOf(playerTokens[index]) + 1) % allTokens.size
                             playerTokens[index] = allTokens[nextIdx]
+                        },
+                        onCycleAvatar = {
+                            val allAvatars = AvatarStyle.entries
+                            val nextIdx = (allAvatars.indexOf(playerAvatars[index]) + 1) % allAvatars.size
+                            playerAvatars[index] = allAvatars[nextIdx]
                         }
                     )
                 }
@@ -226,7 +253,7 @@ fun SetupScreen(
                     Text(
                         text = "يرجى إدخال اسم لكل لاعب قبل بدء اللعب.",
                         color = BankColors.Danger,
-                        fontSize = 11.5.sp,
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold
                     )
                 }
@@ -235,25 +262,24 @@ fun SetupScreen(
             // Left column (RTL): Rules & Match Settings
             Column(
                 modifier = Modifier
-                    .weight(0.85f)
+                    .weight(0.78f)
                     .fillMaxHeight()
                     .clip(RoundedCornerShape(14.dp))
                     .background(BankColors.Surface)
                     .border(1.dp, BankColors.Border, RoundedCornerShape(14.dp))
-                    .padding(14.dp)
+                    .padding(12.dp)
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
                     text = "قواعد الجولة",
                     color = BankColors.GoldLight,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp
+                    fontSize = 13.5.sp
                 )
 
-                // Dice Mode
                 SettingGroupBlock("وضع النرد") {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         SegmentedChoiceChip(
                             label = "نرد واحد (1–6)",
                             selected = diceMode == DiceMode.ONE_DIE,
@@ -261,7 +287,7 @@ fun SetupScreen(
                             modifier = Modifier.weight(1f)
                         )
                         SegmentedChoiceChip(
-                            label = "نردين (2–12 + دبل)",
+                            label = "نردين (2–12)",
                             selected = diceMode == DiceMode.TWO_DICE,
                             onClick = { diceMode = DiceMode.TWO_DICE },
                             modifier = Modifier.weight(1f)
@@ -269,47 +295,40 @@ fun SetupScreen(
                     }
                 }
 
-                // Starting Cash
-                SettingGroupBlock("رأس المال الابتدائي") {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(1000, 1500, 2000).forEach { amount ->
+                SettingGroupBlock("رأس المال الابتدائي (الافتراضي 1200 جنيه)") {
+                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        listOf(1000, 1200, 1500, 2000).forEach { amount ->
                             SegmentedChoiceChip(
-                                label = "$amount جنيه",
+                                label = "$amount ج",
                                 selected = startingCash == amount,
-                                onClick = {
-                                    startingCash = amount
-                                    if (targetWealth <= amount) {
-                                        targetWealth = if (amount == 2000) 3000 else 2000
-                                    }
-                                },
+                                onClick = { startingCash = amount },
                                 modifier = Modifier.weight(1f)
                             )
                         }
                     }
                 }
 
-                // Win Condition
-                SettingGroupBlock("شرط الفوز") {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SettingGroupBlock("نهاية اللعبة") {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         SegmentedChoiceChip(
-                            label = "الوصول إلى المستهدف",
-                            selected = winCondition == WinCondition.TARGET_WEALTH,
-                            onClick = { winCondition = WinCondition.TARGET_WEALTH },
-                            modifier = Modifier.weight(1f)
-                        )
-                        SegmentedChoiceChip(
-                            label = "آخر لاعب غير مفلس",
+                            label = "آخر لاعب متبقٍ",
                             selected = winCondition == WinCondition.LAST_STANDING,
                             onClick = { winCondition = WinCondition.LAST_STANDING },
                             modifier = Modifier.weight(1f)
                         )
+                        SegmentedChoiceChip(
+                            label = "أعلى صافي ثروة",
+                            selected = winCondition == WinCondition.RICHEST_NET_WORTH,
+                            onClick = { winCondition = WinCondition.RICHEST_NET_WORTH },
+                            modifier = Modifier.weight(1f)
+                        )
                     }
-                    if (winCondition == WinCondition.TARGET_WEALTH) {
-                        Spacer(modifier = Modifier.height(6.dp))
+                    if (winCondition == WinCondition.RICHEST_NET_WORTH) {
+                        Spacer(modifier = Modifier.height(5.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf(2000, 3000, 5000).forEach { target ->
+                            listOf(3000, 5000, 7000).forEach { target ->
                                 SegmentedChoiceChip(
-                                    label = "$target جنيه",
+                                    label = "$target ج",
                                     selected = targetWealth == target,
                                     onClick = { targetWealth = target },
                                     modifier = Modifier.weight(1f)
@@ -319,37 +338,19 @@ fun SetupScreen(
                     }
                 }
 
-                // Free Parking / Club Fines Pot
-                Row(
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))
                         .background(BankColors.SurfaceElevated)
                         .border(1.dp, BankColors.Border, RoundedCornerShape(10.dp))
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                        .padding(9.dp)
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "صندوق غرامات نادي الحظ",
-                            color = BankColors.TextPrimary,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 12.sp
-                        )
-                        Text(
-                            text = "جمع غرامات البنك في نادي الحظ للاعب الزائر",
-                            color = BankColors.TextSecondary,
-                            fontSize = 10.5.sp
-                        )
-                    }
-                    Switch(
-                        checked = clubFinesPot,
-                        onCheckedChange = { clubFinesPot = it },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = BankColors.Background,
-                            checkedTrackColor = BankColors.Gold
-                        )
+                    Text(
+                        text = "• المرور بالبداية: +250 جنيه\n• النادي: عضوية (150 ج لأول لاعبين) أو دخول 20 ج\n• محطة البنزين: 300 ج (رسوم 40 ج)\n• الأتوبيس السريع: ضعف النرد القادم",
+                        color = BankColors.TextSecondary,
+                        fontSize = 10.sp,
+                        lineHeight = 15.sp
                     )
                 }
             }
@@ -363,9 +364,11 @@ private fun PlayerConfigRow(
     name: String,
     type: PlayerType,
     token: TokenStyle,
+    avatar: AvatarStyle,
     onNameChange: (String) -> Unit,
     onTypeChange: (PlayerType) -> Unit,
-    onCycleToken: () -> Unit
+    onCycleToken: () -> Unit,
+    onCycleAvatar: () -> Unit
 ) {
     Row(
         modifier = Modifier
@@ -373,17 +376,17 @@ private fun PlayerConfigRow(
             .clip(RoundedCornerShape(10.dp))
             .background(BankColors.SurfaceElevated)
             .border(1.dp, BankColors.Border, RoundedCornerShape(10.dp))
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+            .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        // Tap-to-change car color badge
+        // Car color selector
         Box(
             modifier = Modifier
-                .size(36.dp)
+                .size(32.dp)
                 .clip(CircleShape)
                 .background(Color(token.hexColor).copy(alpha = 0.18f))
-                .border(1.5.dp, Color(token.hexColor), CircleShape)
+                .border(1.4.dp, Color(token.hexColor), CircleShape)
                 .clickable(onClick = onCycleToken),
             contentAlignment = Alignment.Center
         ) {
@@ -391,37 +394,46 @@ private fun PlayerConfigRow(
                 carColor = Color(token.hexColor),
                 isActivePlayer = false,
                 rotationDegrees = 0f,
-                size = 26.dp
+                size = 24.dp
             )
+        }
+
+        // Character / Avatar selector
+        Box(
+            modifier = Modifier
+                .size(30.dp)
+                .clip(CircleShape)
+                .background(BankColors.Background)
+                .border(1.dp, BankColors.Gold.copy(alpha = 0.7f), CircleShape)
+                .clickable(onClick = onCycleAvatar),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(text = avatar.badgeEmoji, fontSize = 14.sp)
         }
 
         // Custom name input
         Box(
             modifier = Modifier
                 .weight(1f)
-                .clip(RoundedCornerShape(8.dp))
+                .clip(RoundedCornerShape(7.dp))
                 .background(BankColors.Background)
                 .border(
                     1.dp,
                     if (name.trim().isEmpty()) BankColors.Danger else BankColors.Border,
-                    RoundedCornerShape(8.dp)
+                    RoundedCornerShape(7.dp)
                 )
-                .padding(horizontal = 10.dp, vertical = 8.dp)
+                .padding(horizontal = 8.dp, vertical = 6.dp)
         ) {
             if (name.isEmpty()) {
-                Text(
-                    text = "اسم اللاعب ${index + 1}",
-                    color = BankColors.TextMuted,
-                    fontSize = 12.5.sp
-                )
+                Text(text = "اسم اللاعب ${index + 1}", color = BankColors.TextMuted, fontSize = 11.5.sp)
             }
             BasicTextField(
                 value = name,
-                onValueChange = { if (it.length <= 18) onNameChange(it) },
+                onValueChange = { if (it.length <= 16) onNameChange(it) },
                 singleLine = true,
                 textStyle = TextStyle(
                     color = BankColors.TextPrimary,
-                    fontSize = 13.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold
                 ),
                 cursorBrush = SolidColor(BankColors.Gold),
@@ -437,7 +449,7 @@ private fun PlayerConfigRow(
                 onClick = { onTypeChange(PlayerType.HUMAN) }
             )
             SegmentedChoiceChip(
-                label = "ذكاء اصطناعي",
+                label = "AI",
                 selected = type == PlayerType.AI,
                 onClick = { onTypeChange(PlayerType.AI) }
             )
@@ -450,11 +462,11 @@ private fun SettingGroupBlock(
     title: String,
     content: @Composable () -> Unit
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
         Text(
             text = title,
             color = BankColors.TextSecondary,
-            fontSize = 11.5.sp,
+            fontSize = 11.sp,
             fontWeight = FontWeight.SemiBold
         )
         content()
@@ -470,21 +482,21 @@ fun SegmentedChoiceChip(
 ) {
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(7.dp))
             .background(if (selected) BankColors.Gold else BankColors.Background)
             .border(
                 1.dp,
                 if (selected) BankColors.Gold else BankColors.Border,
-                RoundedCornerShape(8.dp)
+                RoundedCornerShape(7.dp)
             )
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 7.dp),
+            .padding(horizontal = 8.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = label,
             color = if (selected) BankColors.Background else BankColors.TextPrimary,
-            fontSize = 11.5.sp,
+            fontSize = 11.sp,
             fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium,
             maxLines = 1
         )

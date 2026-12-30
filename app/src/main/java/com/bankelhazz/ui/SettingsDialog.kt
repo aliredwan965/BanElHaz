@@ -68,13 +68,6 @@ fun SettingsDialog(
                 onCheckedChange = { onUpdateSettings(settings.copy(hapticsEnabled = it)) }
             )
 
-            SettingsToggleRow(
-                title = "صندوق غرامات نادي الحظ",
-                subtitle = "تجميع غرامات البنك ليحصل عليها الزائر لنادي الحظ",
-                checked = settings.clubFinesPotEnabled,
-                onCheckedChange = { onUpdateSettings(settings.copy(clubFinesPotEnabled = it)) }
-            )
-
             Spacer(modifier = Modifier.height(4.dp))
 
             Row(

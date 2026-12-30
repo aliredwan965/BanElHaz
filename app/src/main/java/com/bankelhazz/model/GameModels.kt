@@ -3,22 +3,26 @@ package com.bankelhazz.model
 import kotlinx.serialization.Serializable
 import kotlin.math.roundToInt
 
+/**
+ * Exact 9 authentic Bank El-Hazz color groups.
+ */
 @Serializable
 enum class ColorGroup(
     val groupNumber: Int,
     val arabicName: String,
     val hexColor: Long,
+    val useDarkText: Boolean = false,
     val isSoloGroup: Boolean = false
 ) {
-    PALESTINE(1, "فلسطين", 0xFF10B981),
-    LEVANT_GULF(2, "الشام والخليج", 0xFF8B5CF6),
-    RED_SEA_GULF(3, "البحر الأحمر والخليج", 0xFFF97316),
-    MAGHREB(4, "المغرب العربي", 0xFF06B6D4),
-    NORTH(5, "الشمال", 0xFF2563EB),
-    CAPITALS(6, "العواصم", 0xFFDC2626),
-    NILE_JORDAN(7, "النيل والأردن", 0xFFEC4899),
-    LUXOR_SOLO(8, "الأقصر الذهبية", 0xFFEAB308, isSoloGroup = true),
-    GULF_YEMEN(9, "الخليج واليمن", 0xFF92400E)
+    NAVY(1, "الكحلي", 0xFF1E3A8A),
+    RED(2, "الأحمر", 0xFFDC2626),
+    BLUE(3, "الأزرق", 0xFF2563EB),
+    GREEN(4, "الأخضر", 0xFF15803D),
+    PINK(5, "الوردي", 0xFFEC4899),
+    OLIVE(6, "الزيتي", 0xFF556B2F),
+    BURGUNDY(7, "النبيتي", 0xFF7F1D1D),
+    WHITE_LUXOR(8, "الأبيض", 0xFFE5E7EB, useDarkText = true, isSoloGroup = true),
+    YELLOW(9, "الأصفر", 0xFFEAB308, useDarkText = true)
 }
 
 @Serializable
@@ -47,7 +51,7 @@ enum class TileType {
     START,
     CITY,
     JAIL,
-    TRAIN_UTILITY,
+    EXPRESS_BUS,
     GAS_UTILITY,
     CLUB,
     LUCK_CARD,
@@ -58,7 +62,7 @@ enum class TileType {
 @Serializable
 enum class BuildingTier(val level: Int, val arabicName: String) {
     NONE(0, "بدون مباني"),
-    GARAGE(1, "كراج"),
+    GARAGE(1, "جراج"),
     REST_HOUSE(2, "استراحة"),
     MARKET(3, "سوق");
 
@@ -69,12 +73,7 @@ enum class BuildingTier(val level: Int, val arabicName: String) {
         MARKET -> null
     }
 
-    fun previous(): BuildingTier? = when (this) {
-        NONE -> null
-        GARAGE -> NONE
-        REST_HOUSE -> GARAGE
-        MARKET -> REST_HOUSE
-    }
+    fun higherTiers(): List<BuildingTier> = entries.filter { it.level > this.level }
 }
 
 @Serializable
@@ -88,13 +87,12 @@ data class Tile(
     val subtitle: String = ""
 ) {
     val isPurchasable: Boolean
-        get() = type == TileType.CITY || type == TileType.TRAIN_UTILITY || type == TileType.GAS_UTILITY
+        get() = type == TileType.CITY || type == TileType.GAS_UTILITY
 
     val baseRent: Int
         get() = when (type) {
             TileType.CITY -> (price * 0.20).roundToInt()
-            TileType.TRAIN_UTILITY -> 50
-            TileType.GAS_UTILITY -> 10 // per dice pip
+            TileType.GAS_UTILITY -> 40
             else -> 0
         }
 
@@ -104,7 +102,10 @@ data class Tile(
         else -> (baseRent * 1.5).roundToInt()
     }
 
-    fun rentForTier(tier: BuildingTier, ownsFullGroup: Boolean): Int {
+    fun mortgagedRent(): Int = (baseRent * 0.25).roundToInt().coerceAtLeast(1)
+
+    fun rentForTier(tier: BuildingTier, ownsFullGroup: Boolean, isMortgaged: Boolean = false): Int {
+        if (isMortgaged) return mortgagedRent()
         if (type != TileType.CITY) return baseRent
         return when (tier) {
             BuildingTier.NONE -> if (ownsFullGroup) fullGroupRent() else baseRent
@@ -124,7 +125,21 @@ data class Tile(
         }
     }
 
-    fun sellBuildingRefund(tier: BuildingTier): Int = (buildCost(tier) * 0.50).roundToInt()
+    /**
+     * Direct build or upgrade cost paying ONLY the price difference from currentTier to targetTier.
+     */
+    fun upgradeCost(fromTier: BuildingTier, toTier: BuildingTier): Int {
+        if (type != TileType.CITY || toTier.level <= fromTier.level) return 0
+        return (buildCost(toTier) - buildCost(fromTier)).coerceAtLeast(0)
+    }
+
+    /**
+     * Returning a building to the bank refunds 75% of its build cost.
+     */
+    fun returnBuildingRefund(tier: BuildingTier): Int {
+        if (tier == BuildingTier.NONE) return 0
+        return (buildCost(tier) * 0.75).roundToInt()
+    }
 
     fun mortgageValue(): Int = price / 2
 
@@ -146,6 +161,16 @@ enum class PlayerType(val arabicName: String) {
 }
 
 @Serializable
+enum class AvatarStyle(val arabicName: String, val badgeEmoji: String) {
+    ENTREPRENEUR("رجل الأعمال", "🎩"),
+    ROBOT_AI("نبيه الذكي", "🤖"),
+    INVESTOR("المستثمرة", "👑"),
+    CAPTAIN("القبطان", "⚓"),
+    ARCHITECT("المعماري", "🏛️"),
+    DIPLOMAT("الدبلوماسي", "⭐")
+}
+
+@Serializable
 enum class TokenStyle(val arabicName: String, val hexColor: Long, val symbol: String) {
     GOLD_CROWN("السيارة الذهبية", 0xFFF59E0B, "♛"),
     CYAN_COMPASS("السيارة الفيروزية", 0xFF06B6D4, "◉"),
@@ -161,13 +186,15 @@ data class Player(
     val name: String,
     val type: PlayerType,
     val isAi: Boolean = (type == PlayerType.AI),
+    val avatar: AvatarStyle = if (type == PlayerType.AI) AvatarStyle.ROBOT_AI else AvatarStyle.ENTREPRENEUR,
     val tokenStyle: TokenStyle,
     val cash: Int,
     val position: Int = 0,
     val inJail: Boolean = false,
     val jailTurnsRemaining: Int = 0,
-    val jailPardonCards: Int = 0,
-    val skipNextTurn: Boolean = false,
+    val safetyCards: Int = 0,          // بطاقة الأمان (auto prevents jail, non-tradable)
+    val bankPaysNextCards: Int = 0,    // البنك يدفع عنك (auto covers next mandatory payment)
+    val doubleNextRoll: Boolean = false, // الأتوبيس السريع (doubles next dice roll)
     val isBankrupt: Boolean = false,
     val freeGasVisit: Boolean = false
 ) {
@@ -191,11 +218,11 @@ enum class CardActionType {
     COLLECT_FROM_EACH_PLAYER,
     PAY_EACH_PLAYER,
     MOVE_TO_GAS_FREE,
-    KEEP_JAIL_PARDON,
+    KEEP_SAFETY_CARD,
+    KEEP_BANK_PAYS_CARD,
     GO_TO_JAIL,
-    PAY_PER_PROPERTY,
-    SKIP_NEXT_TURN,
-    MOVE_BACK_NEAREST_COURT
+    PAY_PER_CITY,
+    PAY_PER_BUILDING
 }
 
 @Serializable
@@ -218,17 +245,16 @@ enum class DiceMode(val arabicName: String, val diceCount: Int) {
 
 @Serializable
 enum class WinCondition(val arabicName: String) {
-    TARGET_WEALTH("الوصول إلى المستهدف"),
-    LAST_STANDING("آخر لاعب غير مفلس")
+    LAST_STANDING("آخر لاعب غير مفلس"),
+    RICHEST_NET_WORTH("أعلى صافي ثروة (المستهدف)")
 }
 
 @Serializable
 data class GameSettings(
-    val startingCash: Int = 1500,
+    val startingCash: Int = 1200,
     val diceMode: DiceMode = DiceMode.TWO_DICE,
-    val winCondition: WinCondition = WinCondition.TARGET_WEALTH,
-    val targetWealth: Int = 2000,
-    val clubFinesPotEnabled: Boolean = true,
+    val winCondition: WinCondition = WinCondition.LAST_STANDING,
+    val targetWealth: Int = 3000,
     val soundEnabled: Boolean = true,
     val hapticsEnabled: Boolean = true
 )
@@ -241,8 +267,24 @@ data class LogEntry(
     val accentHex: Long = 0xFFF59E0B
 )
 
+/**
+ * Authentic Egyptian paper-money payment breakdown ("الدفع بالورق") displayed briefly on payments.
+ */
+@Serializable
+data class CashPaymentBreakdown(
+    val id: Long,
+    val payerName: String,
+    val receiverName: String,
+    val amountDue: Int,
+    val billsHanded: List<Int>,
+    val changeReturned: List<Int>,
+    val coveredByBankCard: Boolean = false,
+    val reason: String = ""
+)
+
 @Serializable
 enum class TurnPhase {
+    STARTING_WHEEL,
     WAITING_FOR_ROLL,
     MOVING,
     RESOLVING_TILE,
@@ -259,19 +301,29 @@ sealed class PendingAction {
     data class BuyProperty(val tileIndex: Int) : PendingAction()
 
     @Serializable
+    data object ClubMembershipOffer : PendingAction()
+
+    @Serializable
     data class CardDrawn(val card: GameCard) : PendingAction()
 
     @Serializable
     data object ChooseCardDeck : PendingAction()
 
     @Serializable
-    data object JailOptions : PendingAction()
+    data class DirectSaleOffer(
+        val tileIndex: Int,
+        val sellerId: Int,
+        val buyerId: Int,
+        val price: Int
+    ) : PendingAction()
 
     @Serializable
-    data class DebtResolution(
-        val amountOwed: Int,
-        val creditorId: Int? = null,
-        val reason: String
+    data class SecretAuction(
+        val tileIndex: Int,
+        val sellerId: Int,
+        val pendingHumanBidderIds: List<Int> = emptyList(),
+        val submittedBids: Map<Int, Int> = emptyMap(),
+        val biddingComplete: Boolean = false
     ) : PendingAction()
 
     @Serializable
@@ -293,6 +345,7 @@ data class PlayerSetupConfig(
     val name: String,
     val type: PlayerType,
     val tokenStyle: TokenStyle,
+    val avatar: AvatarStyle = if (type == PlayerType.AI) AvatarStyle.ROBOT_AI else AvatarStyle.ENTREPRENEUR,
     val isAi: Boolean = (type == PlayerType.AI)
 )
 
@@ -303,16 +356,17 @@ data class GameState(
     val currentPlayerIndex: Int = 0,
     val turnNumber: Int = 1,
     val turnCounter: Int = 0,
-    val phase: TurnPhase = TurnPhase.WAITING_FOR_ROLL,
+    val phase: TurnPhase = TurnPhase.STARTING_WHEEL,
     val lastDiceValues: List<Int> = listOf(1, 1),
     val consecutiveDoubles: Int = 0,
     val hasExtraTurn: Boolean = false,
-    val clubFinesPot: Int = 0,
+    val clubMemberIds: List<Int> = emptyList(),
     val luckDeckQueue: List<String> = emptyList(),
     val courtDeckQueue: List<String> = emptyList(),
     val settings: GameSettings = GameSettings(),
     val pendingAction: PendingAction = PendingAction.None,
     val logs: List<LogEntry> = emptyList(),
+    val lastPayment: CashPaymentBreakdown? = null,
     val highlightedTileIndex: Int? = null,
     val winnerId: Int? = null
 ) {

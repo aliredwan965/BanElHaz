@@ -114,7 +114,7 @@ fun MainMenuScreen(
                     // Quick current settings summary pills
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         MenuInfoChip("النرد: ${settings.diceMode.arabicName}")
-                        val goalLabel = if (settings.winCondition == WinCondition.TARGET_WEALTH) {
+                        val goalLabel = if (settings.winCondition == WinCondition.RICHEST_NET_WORTH) {
                             "المستهدف: ${settings.targetWealth} جنيه"
                         } else {
                             "آخر لاعب غير مفلس"

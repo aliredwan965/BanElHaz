@@ -5,9 +5,9 @@ import com.bankelhazz.data.CardDecks
 import com.bankelhazz.model.BuildingTier
 import com.bankelhazz.model.CardActionType
 import com.bankelhazz.model.CardDeckType
+import com.bankelhazz.model.CashPaymentBreakdown
 import com.bankelhazz.model.ColorGroup
 import com.bankelhazz.model.DiceMode
-import com.bankelhazz.model.GameCard
 import com.bankelhazz.model.GameSettings
 import com.bankelhazz.model.GameState
 import com.bankelhazz.model.LogEntry
@@ -20,6 +20,7 @@ import com.bankelhazz.model.Tile
 import com.bankelhazz.model.TileType
 import com.bankelhazz.model.TurnPhase
 import com.bankelhazz.model.WinCondition
+import kotlin.math.roundToInt
 import kotlin.random.Random
 
 data class MovePlan(
@@ -34,20 +35,26 @@ data class RollOutcome(
 )
 
 /**
- * Pure game engine for بنك الحظ (Bank El-Hazz).
- * Handles all rules: dice (1 or 2), doubles, 3-doubles jail, movement, buying, rent,
- * buildings (كراج / استراحة / سوق + الأقصر solo exception), utilities, jail,
- * حظك / محاكمة cards, mortgage/sell, bankruptcy, win conditions, and AI decisions.
+ * Authentic Egyptian "بنك الحظ" (Bank El-Hazz) pure game engine.
+ * Supports 2-6 players, Starting Wheel, 1200 EGP start, +250 Start salary,
+ * 9 color groups, direct/upgrade buildings (75% return, group wipe on mortgage),
+ * Club (max 2 members @ 150 EGP, 20 EGP fee), Gas Station (300 EGP / 40 EGP fee),
+ * Express Bus (double next roll), Jail (1-turn auto free exit + auto بطاقة الأمان),
+ * FIFO حظك & محاكمة decks, auto البنك يدفع عنك, Direct Sale, Secret Auction,
+ * 25% mortgaged rent, auto-liquidation before bankruptcy, and full AI.
  */
 object GameEngine {
 
     private var logCounter = 1L
+    private var paymentCounter = 1L
+    private val BILL_DENOMINATIONS = listOf(500, 200, 100, 50, 20, 10, 5)
 
     fun createNewGame(
         playerConfigs: List<PlayerSetupConfig>,
-        settings: GameSettings
+        settings: GameSettings,
+        skipStartingWheel: Boolean = false
     ): GameState {
-        require(playerConfigs.size in 2..4) { "عدد اللاعبين يجب أن يكون بين 2 و 4" }
+        require(playerConfigs.size in 2..6) { "عدد اللاعبين يجب أن يكون بين 2 و 6" }
 
         val players = playerConfigs.mapIndexed { index, config ->
             val aiFlag = config.isAi || config.type == PlayerType.AI
@@ -56,6 +63,7 @@ object GameEngine {
                 name = config.name.trim().ifEmpty { "لاعب ${index + 1}" },
                 type = if (aiFlag) PlayerType.AI else PlayerType.HUMAN,
                 isAi = aiFlag,
+                avatar = config.avatar,
                 tokenStyle = config.tokenStyle,
                 cash = settings.startingCash,
                 position = BoardData.START_INDEX
@@ -74,11 +82,11 @@ object GameEngine {
             currentPlayerIndex = 0,
             turnNumber = 1,
             turnCounter = 1,
-            phase = TurnPhase.WAITING_FOR_ROLL,
+            phase = if (skipStartingWheel) TurnPhase.WAITING_FOR_ROLL else TurnPhase.STARTING_WHEEL,
             lastDiceValues = initialDice,
             consecutiveDoubles = 0,
             hasExtraTurn = false,
-            clubFinesPot = 0,
+            clubMemberIds = emptyList(),
             luckDeckQueue = CardDecks.shuffledLuckIds(),
             courtDeckQueue = CardDecks.shuffledCourtIds(),
             settings = settings,
@@ -88,20 +96,35 @@ object GameEngine {
         )
 
         state = state.appendLog(
-            "بدأت جولة جديدة في بنك الحظ بمشاركة ${players.size} لاعبين — بالتوفيق!",
+            "بدأت جولة جديدة في بنك الحظ بمشاركة ${players.size} لاعبين — رأس المال ${settings.startingCash} جنيه لكل لاعب!",
             0xFFF59E0B
         )
         return state
     }
 
     /**
-     * Prepares the start of the active player's turn (handles skip-turn, jail prompt,
-     * and recovery from any interrupted transient phase on resume).
+     * Completes the Starting Wheel ("عجلة البداية") and gives Turn 1 to the selected player.
+     */
+    fun selectStartingPlayer(state: GameState, playerIndex: Int): GameState {
+        val safeIdx = playerIndex.coerceIn(0, state.players.lastIndex)
+        val starter = state.players[safeIdx]
+        return state.copy(
+            currentPlayerIndex = safeIdx,
+            turnCounter = state.turnCounter + 1,
+            phase = TurnPhase.WAITING_FOR_ROLL,
+            pendingAction = PendingAction.None
+        ).appendLog("🎡 عجلة البداية اختارت ${starter.name} ليبدأ اللعب أولاً!", starter.tokenStyle.hexColor)
+    }
+
+    /**
+     * Prepares the start of the active player's turn:
+     * - Recovers safely from any interrupted transient phase on resume.
+     * - Handles automatic 1-turn Jail skip and FREE release on the following turn.
      */
     fun prepareTurn(state: GameState): GameState {
         if (state.phase == TurnPhase.GAME_OVER || state.winnerId != null) return state
+        if (state.phase == TurnPhase.STARTING_WHEEL) return state
 
-        // Recover safely if a saved game was interrupted mid-animation
         val recovered = if ((state.phase == TurnPhase.MOVING || state.phase == TurnPhase.RESOLVING_TILE) &&
             state.pendingAction == PendingAction.None
         ) {
@@ -116,21 +139,27 @@ object GameEngine {
             return advanceToNextPlayer(recovered)
         }
 
-        if (player.skipNextTurn) {
-            val updated = recovered.updatePlayer(player.id) { it.copy(skipNextTurn = false) }
-                .appendLog("${player.name} يفوّت هذا الدور بسبب قرار المحاكمة.", 0xFFEF4444)
+        // Authentic Jail rule: miss 1 turn, then exit automatically for FREE on the following turn!
+        if (player.inJail) {
+            val remaining = player.jailTurnsRemaining - 1
+            val released = remaining <= 0
+            val updated = recovered.updatePlayer(player.id) {
+                it.copy(
+                    inJail = !released,
+                    jailTurnsRemaining = remaining.coerceAtLeast(0)
+                )
+            }.appendLog(
+                "${player.name} يقضي دوره في السجن (دور واحد) وسيخرج مجاناً في دوره القادم.",
+                0xFFEF4444
+            )
             return advanceToNextPlayer(updated)
-        }
-
-        if (player.inJail && recovered.pendingAction == PendingAction.None && recovered.phase == TurnPhase.WAITING_FOR_ROLL) {
-            return recovered.copy(pendingAction = PendingAction.JailOptions)
         }
 
         return recovered
     }
 
     /**
-     * Rolls 1 or 2 dice according to settings and returns the step-by-step movement plan.
+     * Rolls 1 or 2 dice according to settings (and doubles movement if Express Bus buff is active).
      */
     fun rollDice(
         state: GameState,
@@ -144,42 +173,41 @@ object GameEngine {
         val player = state.currentPlayer
         val diceCount = state.settings.diceMode.diceCount
         val rolled = forcedValues ?: List(diceCount) { random.nextInt(1, 7) }
-        val total = rolled.sum()
+        val baseTotal = rolled.sum()
+        val hadExpressBus = player.doubleNextRoll
+        val effectiveTotal = if (hadExpressBus) baseTotal * 2 else baseTotal
         val isDoubles = diceCount == 2 && rolled.size == 2 && rolled[0] == rolled[1]
 
         var nextState = state.copy(lastDiceValues = rolled)
+        if (hadExpressBus) {
+            nextState = nextState.updatePlayer(player.id) { it.copy(doubleNextRoll = false) }
+        }
 
-        val diceText = if (diceCount == 2) "${rolled[0]} + ${rolled[1]} (المجموع $total)" else "$total"
-        nextState = nextState.appendLog("${player.name} رمى النرد: $diceText", player.tokenStyle.hexColor)
+        val diceText = if (diceCount == 2) "${rolled[0]} + ${rolled[1]} ($baseTotal)" else "$baseTotal"
+        val busNote = if (hadExpressBus) " × 2 بالأتوبيس السريع = $effectiveTotal خطوة!" else ""
+        nextState = nextState.appendLog("${player.name} رمى النرد: $diceText$busNote", player.tokenStyle.hexColor)
 
         if (isDoubles) {
             val newDoublesCount = state.consecutiveDoubles + 1
             if (newDoublesCount >= 3) {
-                nextState = sendPlayerToJail(
+                nextState = attemptSendToJail(
                     nextState.copy(consecutiveDoubles = 0, hasExtraTurn = false),
                     player.id,
-                    "${player.name} حصل على دبل 3 مرات متتالية ودخل السجن فوراً!"
-                ).copy(
-                    phase = TurnPhase.POST_ACTION,
-                    pendingAction = PendingAction.InfoNotice(
-                        title = "إلى السجن!",
-                        message = "حصل ${player.name} على نرد متشابه 3 مرات متتالية وتم إرساله إلى السجن مباشرة.",
-                        accentHex = 0xFFEF4444
-                    )
-                )
+                    "${player.name} حصل على دبل 3 مرات متتالية!"
+                ).copy(phase = TurnPhase.POST_ACTION)
                 return RollOutcome(nextState, MovePlan(emptyList(), passedStart = false, sentToJailForTriples = true))
             } else {
                 nextState = nextState.copy(
                     consecutiveDoubles = newDoublesCount,
                     hasExtraTurn = true
-                ).appendLog("دبل! يحصل ${player.name} على دور إضافي.", 0xFFF59E0B)
+                ).appendLog("دبل! يحصل ${player.name} على رمية إضافية.", 0xFFF59E0B)
             }
         } else {
             nextState = nextState.copy(consecutiveDoubles = 0, hasExtraTurn = false)
         }
 
-        val steps = computeForwardSteps(player.position, total)
-        val passedStart = (player.position + total) >= BoardData.BOARD_SIZE
+        val steps = computeForwardSteps(player.position, effectiveTotal)
+        val passedStart = (player.position + effectiveTotal) >= BoardData.BOARD_SIZE
 
         nextState = nextState.copy(phase = TurnPhase.MOVING)
         return RollOutcome(nextState, MovePlan(steps = steps, passedStart = passedStart))
@@ -192,16 +220,6 @@ object GameEngine {
         }
     }
 
-    fun computeBackwardSteps(fromPosition: Int, stepCount: Int): List<Int> {
-        if (stepCount <= 0) return emptyList()
-        return (1..stepCount).map { offset ->
-            ((fromPosition - offset) % BoardData.BOARD_SIZE + BoardData.BOARD_SIZE) % BoardData.BOARD_SIZE
-        }
-    }
-
-    /**
-     * Updates the active player's position during step-by-step animation.
-     */
     fun stepPlayerToken(state: GameState, tileIndex: Int): GameState {
         val player = state.currentPlayer
         return state.updatePlayer(player.id) { it.copy(position = tileIndex) }
@@ -209,7 +227,7 @@ object GameEngine {
     }
 
     /**
-     * Resolves the tile the active player landed on after movement completes.
+     * Resolves the landed tile after step-by-step movement completes.
      */
     fun resolveLanding(
         state: GameState,
@@ -220,7 +238,7 @@ object GameEngine {
         val player = nextState.currentPlayer
         val tile = BoardData.tileAt(player.position)
 
-        // Award Start salary if passed Start (landing on index 0 also awards it once here)
+        // +250 جنيه every time a player passes or lands on البداية
         if (passedStart) {
             nextState = addCash(nextState, player.id, BoardData.START_SALARY)
                 .appendLog(
@@ -244,32 +262,25 @@ object GameEngine {
             }
 
             TileType.JAIL -> {
-                nextState.appendLog("${player.name} في زيارة عابرة للسجن.", 0xFF9CA3AF)
+                // Authentic rule: landing on السجن sends the player to Jail (unless protected by بطاقة الأمان)
+                attemptSendToJail(
+                    nextState.copy(hasExtraTurn = false, consecutiveDoubles = 0),
+                    player.id,
+                    "${player.name} نزل في خانة السجن!"
+                ).copy(phase = TurnPhase.POST_ACTION)
+            }
+
+            TileType.EXPRESS_BUS -> {
+                nextState.updatePlayer(player.id) { it.copy(doubleNextRoll = true) }
+                    .appendLog(
+                        "🚌 ${player.name} ركب الأتوبيس السريع — سيتحرك ضعف رقم النرد في دوره القادم!",
+                        0xFFF59E0B
+                    )
                     .copy(phase = TurnPhase.POST_ACTION)
             }
 
             TileType.CLUB -> {
-                if (nextState.settings.clubFinesPotEnabled && nextState.clubFinesPot > 0) {
-                    val pot = nextState.clubFinesPot
-                    nextState = addCash(nextState, player.id, pot)
-                        .copy(clubFinesPot = 0)
-                        .appendLog(
-                            "${player.name} نزل في نادي الحظ وربح صندوق الغرامات ($pot جنيه)!",
-                            0xFFF59E0B
-                        )
-                        .copy(
-                            phase = TurnPhase.POST_ACTION,
-                            pendingAction = PendingAction.InfoNotice(
-                                title = "نادي الحظ",
-                                message = "مبروك! حصل ${player.name} على صندوق الغرامات المتراكم بقيمة $pot جنيه.",
-                                accentHex = 0xFFF59E0B
-                            )
-                        )
-                    checkWinCondition(nextState)
-                } else {
-                    nextState.appendLog("${player.name} يستريح في نادي الحظ.", 0xFF10B981)
-                        .copy(phase = TurnPhase.POST_ACTION)
-                }
+                resolveClubLanding(nextState)
             }
 
             TileType.LUCK_CARD -> {
@@ -291,30 +302,95 @@ object GameEngine {
                 }
             }
 
-            TileType.CITY, TileType.TRAIN_UTILITY, TileType.GAS_UTILITY -> {
+            TileType.CITY, TileType.GAS_UTILITY -> {
                 resolvePropertyLanding(nextState, tile)
             }
         }
     }
 
+    // ==================== CLUB (النادي) ====================
+
+    private fun resolveClubLanding(state: GameState): GameState {
+        val player = state.currentPlayer
+        if (player.id in state.clubMemberIds) {
+            return state
+                .appendLog("🏆 ${player.name} عضو في النادي — دخول مجاني!", 0xFF10B981)
+                .copy(phase = TurnPhase.POST_ACTION)
+        }
+
+        val spotsAvailable = state.clubMemberIds.size < BoardData.CLUB_MAX_MEMBERS
+        if (spotsAvailable && player.cash >= BoardData.CLUB_MEMBERSHIP_PRICE) {
+            return state.copy(pendingAction = PendingAction.ClubMembershipOffer)
+        }
+
+        return chargePlayer(
+            state = state,
+            payerId = player.id,
+            amount = BoardData.CLUB_NON_MEMBER_FEE,
+            creditorId = null,
+            reason = "رسوم دخول النادي (${BoardData.CLUB_NON_MEMBER_FEE} جنيه)"
+        )
+    }
+
+    fun buyClubMembership(state: GameState): GameState {
+        if (state.pendingAction != PendingAction.ClubMembershipOffer) return state
+        val player = state.currentPlayer
+        if (state.clubMemberIds.size >= BoardData.CLUB_MAX_MEMBERS ||
+            player.id in state.clubMemberIds ||
+            player.cash < BoardData.CLUB_MEMBERSHIP_PRICE
+        ) {
+            return payClubEntryFee(state)
+        }
+
+        val payment = buildCashPayment(
+            payerName = player.name,
+            receiverName = "النادي",
+            amountDue = BoardData.CLUB_MEMBERSHIP_PRICE,
+            reason = "عضوية النادي الدائمة"
+        )
+
+        return state.updatePlayer(player.id) { it.copy(cash = it.cash - BoardData.CLUB_MEMBERSHIP_PRICE) }
+            .copy(
+                clubMemberIds = state.clubMemberIds + player.id,
+                pendingAction = PendingAction.None,
+                phase = TurnPhase.POST_ACTION,
+                lastPayment = payment
+            )
+            .appendLog(
+                "🏆 ${player.name} اشترى عضوية النادي الدائمة بمبلغ ${BoardData.CLUB_MEMBERSHIP_PRICE} جنيه!",
+                0xFFF59E0B
+            )
+    }
+
+    fun payClubEntryFee(state: GameState): GameState {
+        val cleared = state.copy(pendingAction = PendingAction.None)
+        return chargePlayer(
+            state = cleared,
+            payerId = cleared.currentPlayer.id,
+            amount = BoardData.CLUB_NON_MEMBER_FEE,
+            creditorId = null,
+            reason = "رسوم دخول النادي (${BoardData.CLUB_NON_MEMBER_FEE} جنيه)"
+        )
+    }
+
+    // ==================== PROPERTIES & RENT ====================
+
     private fun resolvePropertyLanding(state: GameState, tile: Tile): GameState {
         val player = state.currentPlayer
         val prop = state.properties[tile.index] ?: return state.copy(phase = TurnPhase.POST_ACTION)
 
-        // Check free gas visit card buff
         if (tile.type == TileType.GAS_UTILITY && player.freeGasVisit) {
-            var nextState = state.updatePlayer(player.id) { it.copy(freeGasVisit = false) }
+            val nextState = state.updatePlayer(player.id) { it.copy(freeGasVisit = false) }
             if (prop.ownerId == null) {
                 return nextState.copy(pendingAction = PendingAction.BuyProperty(tile.index))
             }
             return nextState
-                .appendLog("${player.name} استخدم قسيمة الوقود المجاني في محطة البنزين!", 0xFF10B981)
+                .appendLog("⛽ ${player.name} زار محطة البنزين بدون دفع رسوم (بطاقة حظك)!", 0xFF10B981)
                 .copy(phase = TurnPhase.POST_ACTION)
         }
 
         val ownerId = prop.ownerId
         if (ownerId == null) {
-            // Unowned property: offer purchase
             return state.copy(pendingAction = PendingAction.BuyProperty(tile.index))
         }
 
@@ -324,20 +400,15 @@ object GameEngine {
                 .copy(phase = TurnPhase.POST_ACTION)
         }
 
-        if (prop.isMortgaged) {
-            return state
-                .appendLog("${tile.name} مرهونة حالياً — لا يوجد إيجار.", 0xFF9CA3AF)
-                .copy(phase = TurnPhase.POST_ACTION)
-        }
-
         val owner = state.players.firstOrNull { it.id == ownerId && !it.isBankrupt }
             ?: return state.copy(phase = TurnPhase.POST_ACTION)
 
         val rent = calculateRent(state, tile)
-        val reason = when (tile.type) {
-            TileType.TRAIN_UTILITY -> "تذكرة قطار الشرق السريع لصالح ${owner.name}"
-            TileType.GAS_UTILITY -> "رسوم محطة البنزين (${state.lastDiceTotal} × ${BoardData.GAS_PER_PIP_FEE}) لصالح ${owner.name}"
-            else -> "إيجار ${tile.name} لصالح ${owner.name}"
+        val mortgageNote = if (prop.isMortgaged) " (ربع الإيجار - مرهونة)" else ""
+        val reason = if (tile.type == TileType.GAS_UTILITY) {
+            "رسوم محطة البنزين$mortgageNote لصالح ${owner.name}"
+        } else {
+            "إيجار ${tile.name}$mortgageNote لصالح ${owner.name}"
         }
 
         return chargePlayer(
@@ -345,21 +416,23 @@ object GameEngine {
             payerId = player.id,
             amount = rent,
             creditorId = owner.id,
-            reason = reason,
-            showNotice = true
+            reason = reason
         )
     }
 
     fun calculateRent(state: GameState, tile: Tile): Int {
         val prop = state.properties[tile.index] ?: return 0
-        if (prop.isMortgaged || prop.ownerId == null) return 0
+        if (prop.ownerId == null) return 0
+        if (prop.isMortgaged) {
+            // Authentic rule: mortgaged properties still collect 25% (ربع) of base rent!
+            return tile.mortgagedRent()
+        }
         return when (tile.type) {
             TileType.CITY -> {
                 val ownsGroup = tile.colorGroup?.let { ownsFullColorGroup(state, prop.ownerId, it) } == true
-                tile.rentForTier(prop.buildingTier, ownsGroup)
+                tile.rentForTier(prop.buildingTier, ownsGroup, isMortgaged = false)
             }
-            TileType.TRAIN_UTILITY -> BoardData.TRAIN_OWNER_FEE
-            TileType.GAS_UTILITY -> state.lastDiceTotal.coerceAtLeast(1) * BoardData.GAS_PER_PIP_FEE
+            TileType.GAS_UTILITY -> BoardData.GAS_STATION_FEE
             else -> 0
         }
     }
@@ -374,11 +447,19 @@ object GameEngine {
         val updatedProps = state.properties.toMutableMap()
         updatedProps[tile.index] = PropertyState(tileIndex = tile.index, ownerId = player.id)
 
+        val payment = buildCashPayment(
+            payerName = player.name,
+            receiverName = "البنك",
+            amountDue = tile.price,
+            reason = "شراء ${tile.name}"
+        )
+
         val nextState = state.updatePlayer(player.id) { it.copy(cash = it.cash - tile.price) }
             .copy(
                 properties = updatedProps,
                 pendingAction = PendingAction.None,
-                phase = TurnPhase.POST_ACTION
+                phase = TurnPhase.POST_ACTION,
+                lastPayment = payment
             )
             .appendLog("${player.name} اشترى ${tile.name} بمبلغ ${tile.price} جنيه.", player.tokenStyle.hexColor)
 
@@ -390,31 +471,21 @@ object GameEngine {
         val tile = BoardData.tileAt(pending.tileIndex)
         val player = state.currentPlayer
 
-        val cleared = state.copy(pendingAction = PendingAction.None)
-        // If unowned Orient Express Train is skipped, charge small transit ticket fee (25 جنيه)
-        if (tile.type == TileType.TRAIN_UTILITY) {
-            return chargePlayer(
-                state = cleared,
-                payerId = player.id,
-                amount = BoardData.TRAIN_UNOWNED_FEE,
-                creditorId = null,
-                reason = "تذكرة قطار الشرق السريع للبنك",
-                showNotice = false
-            )
-        }
-
-        return cleared
+        return state.copy(pendingAction = PendingAction.None, phase = TurnPhase.POST_ACTION)
             .appendLog("${player.name} تخطّى شراء ${tile.name}.", 0xFF9CA3AF)
-            .copy(phase = TurnPhase.POST_ACTION)
     }
 
-    // ==================== CARDS ====================
+    // ==================== CARDS (STRICT FIFO QUEUE) ====================
 
     fun chooseCardDeck(state: GameState, deckType: CardDeckType): GameState {
         if (state.pendingAction != PendingAction.ChooseCardDeck) return state
         return drawCard(state.copy(pendingAction = PendingAction.None), deckType)
     }
 
+    /**
+     * Draws top card and places it at the BOTTOM of the FIFO queue so it won't reappear
+     * until all other 11 cards in that deck have been drawn.
+     */
     fun drawCard(state: GameState, deckType: CardDeckType): GameState {
         val queue = when (deckType) {
             CardDeckType.LUCK -> state.luckDeckQueue.ifEmpty { CardDecks.shuffledLuckIds() }
@@ -422,17 +493,12 @@ object GameEngine {
         }
 
         val drawnId = queue.first()
-        val remaining = queue.drop(1).ifEmpty {
-            when (deckType) {
-                CardDeckType.LUCK -> CardDecks.shuffledLuckIds()
-                CardDeckType.COURT -> CardDecks.shuffledCourtIds()
-            }
-        }
-
+        val rotatedQueue = queue.drop(1) + drawnId
         val card = CardDecks.byId(drawnId) ?: return state.copy(phase = TurnPhase.POST_ACTION)
+
         val updatedState = when (deckType) {
-            CardDeckType.LUCK -> state.copy(luckDeckQueue = remaining)
-            CardDeckType.COURT -> state.copy(courtDeckQueue = remaining)
+            CardDeckType.LUCK -> state.copy(luckDeckQueue = rotatedQueue)
+            CardDeckType.COURT -> state.copy(courtDeckQueue = rotatedQueue)
         }
 
         return updatedState
@@ -449,7 +515,7 @@ object GameEngine {
         return when (card.action) {
             CardActionType.ADD_CASH -> {
                 nextState = addCash(nextState, player.id, card.amount)
-                    .appendLog("${player.name} استلم ${card.amount} جنيه (${card.title}).", 0xFF10B981)
+                    .appendLog("${player.name} قبض ${card.amount} جنيه (${card.title}).", 0xFF10B981)
                     .copy(phase = TurnPhase.POST_ACTION)
                 checkWinCondition(nextState)
             }
@@ -460,8 +526,7 @@ object GameEngine {
                     payerId = player.id,
                     amount = card.amount,
                     creditorId = null,
-                    reason = card.title,
-                    showNotice = false
+                    reason = card.title
                 )
             }
 
@@ -469,7 +534,7 @@ object GameEngine {
                 nextState = nextState.updatePlayer(player.id) { it.copy(position = BoardData.START_INDEX) }
                     .copy(highlightedTileIndex = BoardData.START_INDEX)
                 nextState = addCash(nextState, player.id, card.amount)
-                    .appendLog("${player.name} انتقل إلى البداية واستلم ${card.amount} جنيه.", 0xFF10B981)
+                    .appendLog("${player.name} انتقل إلى البداية وقبض ${card.amount} جنيه.", 0xFF10B981)
                     .copy(phase = TurnPhase.POST_ACTION)
                 checkWinCondition(nextState)
             }
@@ -500,10 +565,7 @@ object GameEngine {
                     totalCollected += paid
                 }
                 nextState = addCash(nextState, player.id, totalCollected)
-                    .appendLog(
-                        "${player.name} جمع $totalCollected جنيه من اللاعبين (${card.title}).",
-                        0xFF10B981
-                    )
+                    .appendLog("🎂 ${player.name} جمع $totalCollected جنيه من اللاعبين (${card.title}).", 0xFF10B981)
                     .copy(phase = TurnPhase.POST_ACTION)
                 checkWinCondition(nextState)
             }
@@ -513,27 +575,8 @@ object GameEngine {
                 val totalOwed = opponents.size * card.amount
                 if (totalOwed == 0) {
                     nextState.copy(phase = TurnPhase.POST_ACTION)
-                } else if (nextState.currentPlayer.cash >= totalOwed) {
-                    nextState = nextState.updatePlayer(player.id) { it.copy(cash = it.cash - totalOwed) }
-                    for (opp in opponents) {
-                        nextState = addCash(nextState, opp.id, card.amount)
-                    }
-                    checkWinCondition(
-                        nextState
-                            .appendLog("${player.name} دفع ${card.amount} جنيه لكل لاعب آخر.", 0xFFEF4444)
-                            .copy(phase = TurnPhase.POST_ACTION)
-                    )
                 } else {
-                    // Use DebtResolution with creditorId = -2 sentinel for distributing to opponents or simplified bank-routed compensation
-                    // Distribute upon settlement or settle immediately to opponents when resolved
-                    nextState.copy(
-                        phase = TurnPhase.RESOLVING_TILE,
-                        pendingAction = PendingAction.DebtResolution(
-                            amountOwed = totalOwed,
-                            creditorId = -2,
-                            reason = "${card.title} (${card.amount} جنيه لكل لاعب)"
-                        )
-                    )
+                    chargePlayerToOpponents(nextState, player.id, opponents.map { it.id }, card.amount, card.title)
                 }
             }
 
@@ -546,23 +589,31 @@ object GameEngine {
                 resolveLanding(nextState, passedStart = passedStart, allowCardTrigger = false)
             }
 
-            CardActionType.KEEP_JAIL_PARDON -> {
-                nextState.updatePlayer(player.id) { it.copy(jailPardonCards = it.jailPardonCards + 1) }
-                    .appendLog("${player.name} احتفظ ببطاقة عفو من السجن!", 0xFFF59E0B)
+            CardActionType.KEEP_SAFETY_CARD -> {
+                nextState.updatePlayer(player.id) { it.copy(safetyCards = it.safetyCards + 1) }
+                    .appendLog("🛡️ ${player.name} احتفظ ببطاقة الأمان (تحميه من السجن تلقائياً)!", 0xFF10B981)
+                    .copy(phase = TurnPhase.POST_ACTION)
+            }
+
+            CardActionType.KEEP_BANK_PAYS_CARD -> {
+                nextState.updatePlayer(player.id) { it.copy(bankPaysNextCards = it.bankPaysNextCards + 1) }
+                    .appendLog("🏦 ${player.name} احتفظ ببطاقة (البنك يدفع عنك)!", 0xFFF59E0B)
                     .copy(phase = TurnPhase.POST_ACTION)
             }
 
             CardActionType.GO_TO_JAIL -> {
-                sendPlayerToJail(
+                attemptSendToJail(
                     nextState.copy(hasExtraTurn = false, consecutiveDoubles = 0),
                     player.id,
-                    "${player.name} دخل السجن فوراً بأمر المحاكمة!"
+                    "${player.name} أُمر بدخول السجن فوراً!"
                 ).copy(phase = TurnPhase.POST_ACTION)
             }
 
-            CardActionType.PAY_PER_PROPERTY -> {
-                val ownedCount = nextState.properties.values.count { it.ownerId == player.id }
-                val totalTax = ownedCount * card.amount
+            CardActionType.PAY_PER_CITY -> {
+                val ownedCities = nextState.properties.values.count {
+                    it.ownerId == player.id && BoardData.tileAt(it.tileIndex).type == TileType.CITY
+                }
+                val totalTax = ownedCities * card.amount
                 if (totalTax == 0) {
                     nextState.appendLog("${player.name} لا يملك مدناً — لا ضريبة عقارية.", 0xFF9CA3AF)
                         .copy(phase = TurnPhase.POST_ACTION)
@@ -572,226 +623,208 @@ object GameEngine {
                         payerId = player.id,
                         amount = totalTax,
                         creditorId = null,
-                        reason = "ضريبة عقارية ($ownedCount أملاك × ${card.amount} جنيه)",
-                        showNotice = false
+                        reason = "ضريبة عقارية ($ownedCities مدن × ${card.amount} جنيه)"
                     )
                 }
             }
 
-            CardActionType.SKIP_NEXT_TURN -> {
-                nextState.updatePlayer(player.id) { it.copy(skipNextTurn = true) }
-                    .appendLog("${player.name} سيفوت دوره القادم بسبب التحقيق.", 0xFFEF4444)
-                    .copy(phase = TurnPhase.POST_ACTION)
-            }
-
-            CardActionType.MOVE_BACK_NEAREST_COURT -> {
-                val nearestCourt = BoardData.nearestCourtBehind(player.position)
-                nextState.updatePlayer(player.id) { it.copy(position = nearestCourt) }
-                    .copy(
-                        highlightedTileIndex = nearestCourt,
-                        phase = TurnPhase.POST_ACTION
+            CardActionType.PAY_PER_BUILDING -> {
+                val buildingCount = nextState.properties.values.count {
+                    it.ownerId == player.id && it.buildingTier != BuildingTier.NONE
+                }
+                val totalCost = buildingCount * card.amount
+                if (totalCost == 0) {
+                    nextState.appendLog("${player.name} لا يملك مباني — لا مصاريف صيانة.", 0xFF9CA3AF)
+                        .copy(phase = TurnPhase.POST_ACTION)
+                } else {
+                    chargePlayer(
+                        state = nextState,
+                        payerId = player.id,
+                        amount = totalCost,
+                        creditorId = null,
+                        reason = "مصاريف صيانة ($buildingCount مباني × ${card.amount} جنيه)"
                     )
-                    .appendLog("${player.name} عاد إلى أقرب خانة محاكمة للخلف.", 0xFFEF4444)
+                }
             }
         }
     }
 
-    // ==================== JAIL ACTIONS ====================
+    // ==================== JAIL + AUTO بطاقة الأمان ====================
 
-    fun sendPlayerToJail(state: GameState, playerId: Int, logMessage: String): GameState {
+    fun attemptSendToJail(state: GameState, playerId: Int, triggerReason: String): GameState {
+        val player = state.players.first { it.id == playerId }
+        if (player.safetyCards > 0) {
+            return state.updatePlayer(playerId) {
+                it.copy(safetyCards = it.safetyCards - 1)
+            }.appendLog(
+                "🛡️ بطاقة الأمان أنقذت ${player.name} تلقائياً من السجن! ($triggerReason)",
+                0xFF10B981
+            )
+        }
+
         return state.updatePlayer(playerId) {
             it.copy(
                 position = BoardData.JAIL_INDEX,
                 inJail = true,
-                jailTurnsRemaining = 2
+                jailTurnsRemaining = 1
             )
         }.copy(highlightedTileIndex = BoardData.JAIL_INDEX)
-            .appendLog(logMessage, 0xFFEF4444)
+            .appendLog("🔒 $triggerReason دخل ${player.name} السجن (يفوّت دوراً واحداً ثم يخرج مجاناً).", 0xFFEF4444)
     }
 
-    fun payJailFine(state: GameState): GameState {
-        val player = state.currentPlayer
-        if (!player.inJail || player.cash < BoardData.JAIL_FINE) return state
-
-        val potGain = if (state.settings.clubFinesPotEnabled) BoardData.JAIL_FINE else 0
-        return state.updatePlayer(player.id) {
-            it.copy(
-                cash = it.cash - BoardData.JAIL_FINE,
-                inJail = false,
-                jailTurnsRemaining = 0
-            )
-        }.copy(
-            clubFinesPot = state.clubFinesPot + potGain,
-            pendingAction = PendingAction.None,
-            phase = TurnPhase.WAITING_FOR_ROLL
-        ).appendLog("${player.name} دفع كفالة ${BoardData.JAIL_FINE} جنيه وخرج من السجن.", 0xFFF59E0B)
-    }
-
-    fun useJailPardonCard(state: GameState): GameState {
-        val player = state.currentPlayer
-        if (!player.inJail || player.jailPardonCards <= 0) return state
-
-        return state.updatePlayer(player.id) {
-            it.copy(
-                jailPardonCards = it.jailPardonCards - 1,
-                inJail = false,
-                jailTurnsRemaining = 0
-            )
-        }.copy(
-            pendingAction = PendingAction.None,
-            phase = TurnPhase.WAITING_FOR_ROLL
-        ).appendLog("${player.name} استخدم بطاقة العفو وخرج من السجن مجاناً!", 0xFF10B981)
-    }
-
-    /**
-     * In Jail: wait a turn (or roll for doubles in 2-Dice mode).
-     */
-    fun tryJailWaitOrRoll(
-        state: GameState,
-        forcedValues: List<Int>? = null,
-        random: Random = Random.Default
-    ): RollOutcome {
-        val player = state.currentPlayer
-        if (!player.inJail) return RollOutcome(state, null)
-
-        var nextState = state.copy(pendingAction = PendingAction.None)
-
-        if (state.settings.diceMode == DiceMode.TWO_DICE) {
-            val rolled = forcedValues ?: List(2) { random.nextInt(1, 7) }
-            val isDoubles = rolled.size == 2 && rolled[0] == rolled[1]
-            nextState = nextState.copy(lastDiceValues = rolled)
-
-            if (isDoubles) {
-                val total = rolled.sum()
-                nextState = nextState.updatePlayer(player.id) {
-                    it.copy(inJail = false, jailTurnsRemaining = 0)
-                }.appendLog(
-                    "${player.name} رمى دبل (${rolled[0]} + ${rolled[1]}) وخرج من السجن!",
-                    0xFF10B981
-                ).copy(
-                    phase = TurnPhase.MOVING,
-                    hasExtraTurn = false,
-                    consecutiveDoubles = 0
-                )
-                val steps = computeForwardSteps(BoardData.JAIL_INDEX, total)
-                val passedStart = (BoardData.JAIL_INDEX + total) >= BoardData.BOARD_SIZE
-                return RollOutcome(nextState, MovePlan(steps = steps, passedStart = passedStart))
-            }
-        }
-
-        val remaining = player.jailTurnsRemaining - 1
-        return if (remaining <= 0) {
-            nextState = nextState.updatePlayer(player.id) {
-                it.copy(inJail = false, jailTurnsRemaining = 0)
-            }.appendLog(
-                "${player.name} أنهى مدة السجن وأصبح حراً في دوره القادم.",
-                0xFFF59E0B
-            ).copy(phase = TurnPhase.POST_ACTION)
-            RollOutcome(nextState, null)
-        } else {
-            nextState = nextState.updatePlayer(player.id) {
-                it.copy(jailTurnsRemaining = remaining)
-            }.appendLog(
-                "${player.name} بقي في السجن (يتبقى $remaining دور).",
-                0xFFEF4444
-            ).copy(phase = TurnPhase.POST_ACTION)
-            RollOutcome(nextState, null)
-        }
-    }
-
-    // ==================== BUILDINGS & PROPERTIES ====================
+    // ==================== BUILDINGS (جراج / استراحة / سوق) ====================
 
     fun ownsFullColorGroup(state: GameState, playerId: Int, group: ColorGroup): Boolean {
         val groupTiles = BoardData.tilesInGroup(group)
         if (groupTiles.isEmpty()) return false
         return groupTiles.all { tile ->
-            val prop = state.properties[tile.index]
-            prop != null && prop.ownerId == playerId
+            state.properties[tile.index]?.ownerId == playerId
         }
     }
 
-    fun canBuildOn(state: GameState, playerId: Int, tileIndex: Int): Boolean {
+    fun isGroupUnlockedForBuilding(state: GameState, playerId: Int, group: ColorGroup): Boolean {
+        if (!ownsFullColorGroup(state, playerId, group)) return false
+        return BoardData.tilesInGroup(group).none { tile ->
+            state.properties[tile.index]?.isMortgaged == true
+        }
+    }
+
+    /**
+     * Checks if player can build or upgrade directly to [targetTier] paying only the price difference.
+     */
+    fun canBuildTier(state: GameState, playerId: Int, tileIndex: Int, targetTier: BuildingTier): Boolean {
+        if (targetTier == BuildingTier.NONE) return false
         val tile = BoardData.tileAt(tileIndex)
         if (tile.type != TileType.CITY) return false
         val group = tile.colorGroup ?: return false
         val prop = state.properties[tileIndex] ?: return false
         if (prop.ownerId != playerId || prop.isMortgaged) return false
-        val nextTier = prop.buildingTier.next() ?: return false
+        if (targetTier.level <= prop.buildingTier.level) return false
+        if (!isGroupUnlockedForBuilding(state, playerId, group)) return false
 
-        // Luxor (Group 8) is a solo group, so ownsFullColorGroup returns true when owned alone!
-        if (!ownsFullColorGroup(state, playerId, group)) return false
-
-        // Ensure no city in the same group is currently mortgaged
-        val anyMortgagedInGroup = BoardData.tilesInGroup(group).any { t ->
-            state.properties[t.index]?.isMortgaged == true
-        }
-        if (anyMortgagedInGroup) return false
-
+        val cost = tile.upgradeCost(prop.buildingTier, targetTier)
         val player = state.players.firstOrNull { it.id == playerId } ?: return false
-        return player.cash >= tile.buildCost(nextTier)
+        return player.cash >= cost
     }
 
-    fun buildOnCity(state: GameState, playerId: Int, tileIndex: Int): GameState {
-        if (!canBuildOn(state, playerId, tileIndex)) return state
+    fun canBuildOn(state: GameState, playerId: Int, tileIndex: Int): Boolean {
+        val prop = state.properties[tileIndex] ?: return false
+        val next = prop.buildingTier.next() ?: return false
+        return canBuildTier(state, playerId, tileIndex, next)
+    }
+
+    fun buildOrUpgradeCity(
+        state: GameState,
+        playerId: Int,
+        tileIndex: Int,
+        targetTier: BuildingTier
+    ): GameState {
+        if (!canBuildTier(state, playerId, tileIndex, targetTier)) return state
         val tile = BoardData.tileAt(tileIndex)
         val prop = state.properties[tileIndex] ?: return state
-        val nextTier = prop.buildingTier.next() ?: return state
-        val cost = tile.buildCost(nextTier)
+        val cost = tile.upgradeCost(prop.buildingTier, targetTier)
         val player = state.players.first { it.id == playerId }
 
         val updatedProps = state.properties.toMutableMap()
-        updatedProps[tileIndex] = prop.copy(buildingTier = nextTier)
+        updatedProps[tileIndex] = prop.copy(buildingTier = targetTier)
+
+        val actionWord = if (prop.buildingTier == BuildingTier.NONE) "بنى" else "طوّر إلى"
+        val payment = buildCashPayment(
+            payerName = player.name,
+            receiverName = "البنك",
+            amountDue = cost,
+            reason = "$actionWord ${targetTier.arabicName} في ${tile.name}"
+        )
 
         return state.updatePlayer(playerId) { it.copy(cash = it.cash - cost) }
-            .copy(properties = updatedProps)
+            .copy(properties = updatedProps, lastPayment = payment)
             .appendLog(
-                "${player.name} بنى ${nextTier.arabicName} في ${tile.name} مقابل $cost جنيه.",
+                "🏗️ ${player.name} $actionWord ${targetTier.arabicName} في ${tile.name} مقابل $cost جنيه.",
                 tile.colorGroup?.hexColor ?: 0xFFF59E0B
             )
     }
 
-    fun canSellBuilding(state: GameState, playerId: Int, tileIndex: Int): Boolean {
+    fun buildOnCity(state: GameState, playerId: Int, tileIndex: Int): GameState {
+        val next = state.properties[tileIndex]?.buildingTier?.next() ?: return state
+        return buildOrUpgradeCity(state, playerId, tileIndex, next)
+    }
+
+    fun canReturnBuilding(state: GameState, playerId: Int, tileIndex: Int): Boolean {
         val prop = state.properties[tileIndex] ?: return false
         return prop.ownerId == playerId && prop.buildingTier != BuildingTier.NONE
     }
 
-    fun sellBuilding(state: GameState, playerId: Int, tileIndex: Int): GameState {
-        if (!canSellBuilding(state, playerId, tileIndex)) return state
+    /**
+     * Returns the city's building to the bank for a 75% refund of its build cost.
+     */
+    fun returnBuildingToBank(state: GameState, playerId: Int, tileIndex: Int): GameState {
+        if (!canReturnBuilding(state, playerId, tileIndex)) return state
         val tile = BoardData.tileAt(tileIndex)
         val prop = state.properties[tileIndex] ?: return state
-        val prevTier = prop.buildingTier.previous() ?: return state
-        val refund = tile.sellBuildingRefund(prop.buildingTier)
+        val refund = tile.returnBuildingRefund(prop.buildingTier)
         val player = state.players.first { it.id == playerId }
 
         val updatedProps = state.properties.toMutableMap()
-        updatedProps[tileIndex] = prop.copy(buildingTier = prevTier)
+        updatedProps[tileIndex] = prop.copy(buildingTier = BuildingTier.NONE)
 
         return addCash(state, playerId, refund)
             .copy(properties = updatedProps)
             .appendLog(
-                "${player.name} باع ${prop.buildingTier.arabicName} في ${tile.name} واسترد $refund جنيه.",
+                "${player.name} أعاد ${prop.buildingTier.arabicName} في ${tile.name} للبنك واسترد $refund جنيه (75%).",
                 0xFFF59E0B
             )
     }
 
+    // ==================== MORTGAGE (WITH GROUP BUILDING WIPE) ====================
+
     fun canMortgage(state: GameState, playerId: Int, tileIndex: Int): Boolean {
         val prop = state.properties[tileIndex] ?: return false
-        return prop.ownerId == playerId && !prop.isMortgaged && prop.buildingTier == BuildingTier.NONE
+        return prop.ownerId == playerId && !prop.isMortgaged
     }
 
+    /**
+     * Mortgages a property for 50% of its price.
+     * CRITICAL RULE: If mortgaging ANY city in a color group, ALL buildings across that entire
+     * color group automatically return to the bank (refunding 75% of their cost)!
+     */
     fun mortgageProperty(state: GameState, playerId: Int, tileIndex: Int): GameState {
         if (!canMortgage(state, playerId, tileIndex)) return state
         val tile = BoardData.tileAt(tileIndex)
-        val prop = state.properties[tileIndex] ?: return state
-        val value = tile.mortgageValue()
         val player = state.players.first { it.id == playerId }
 
-        val updatedProps = state.properties.toMutableMap()
-        updatedProps[tileIndex] = prop.copy(isMortgaged = true)
+        var nextState = state
+        val updatedProps = nextState.properties.toMutableMap()
+        var totalBuildingRefund = 0
+        var clearedBuildingsCount = 0
 
-        return addCash(state, playerId, value)
+        // Automatically return ALL buildings across the entire color group at 75% refund
+        tile.colorGroup?.let { group ->
+            BoardData.tilesInGroup(group).forEach { groupTile ->
+                val gProp = updatedProps[groupTile.index]
+                if (gProp != null && gProp.ownerId == playerId && gProp.buildingTier != BuildingTier.NONE) {
+                    totalBuildingRefund += groupTile.returnBuildingRefund(gProp.buildingTier)
+                    clearedBuildingsCount++
+                    updatedProps[groupTile.index] = gProp.copy(buildingTier = BuildingTier.NONE)
+                }
+            }
+        }
+
+        val targetProp = updatedProps[tileIndex] ?: return state
+        val mortgageVal = tile.mortgageValue()
+        updatedProps[tileIndex] = targetProp.copy(isMortgaged = true)
+
+        nextState = addCash(nextState, playerId, mortgageVal + totalBuildingRefund)
             .copy(properties = updatedProps)
-            .appendLog("${player.name} رهن ${tile.name} وحصل على $value جنيه.", 0xFFF59E0B)
+
+        val extraNote = if (clearedBuildingsCount > 0) {
+            " (تمت إعادة $clearedBuildingsCount مباني بالمجموعة للبنك واسترداد $totalBuildingRefund جنيه)"
+        } else {
+            ""
+        }
+        return nextState.appendLog(
+            "${player.name} رهن ${tile.name} مقابل $mortgageVal جنيه$extraNote.",
+            0xFFF59E0B
+        )
     }
 
     fun canUnmortgage(state: GameState, playerId: Int, tileIndex: Int): Boolean {
@@ -816,142 +849,361 @@ object GameEngine {
             .appendLog("${player.name} فكّ رهن ${tile.name} مقابل $cost جنيه.", 0xFF10B981)
     }
 
-    fun sellPropertyToBank(state: GameState, playerId: Int, tileIndex: Int): GameState {
-        val prop = state.properties[tileIndex] ?: return state
-        if (prop.ownerId != playerId) return state
-        val tile = BoardData.tileAt(tileIndex)
-        val player = state.players.first { it.id == playerId }
+    // ==================== DIRECT SALE & SECRET AUCTION ====================
 
-        // Refund building tiers + 50% property value if not already mortgaged
-        var refund = if (prop.isMortgaged) 0 else tile.mortgageValue()
-        var tier: BuildingTier? = prop.buildingTier
-        while (tier != null && tier != BuildingTier.NONE) {
-            refund += tile.sellBuildingRefund(tier)
-            tier = tier.previous()
-        }
-
-        val updatedProps = state.properties.toMutableMap()
-        updatedProps[tileIndex] = PropertyState(tileIndex = tileIndex, ownerId = null)
-
-        return addCash(state, playerId, refund)
-            .copy(properties = updatedProps)
-            .appendLog("${player.name} باع ${tile.name} للبنك مقابل $refund جنيه.", 0xFFEF4444)
+    fun canSellOrAuction(state: GameState, playerId: Int, tileIndex: Int): Boolean {
+        val prop = state.properties[tileIndex] ?: return false
+        // Authentic rule: mortgaged cities CANNOT be sold directly or auctioned until unmortgaged!
+        return prop.ownerId == playerId && !prop.isMortgaged && state.activePlayers.size >= 2
     }
 
-    // ==================== PAYMENTS, DEBT & BANKRUPTCY ====================
+    fun proposeDirectSale(
+        state: GameState,
+        sellerId: Int,
+        tileIndex: Int,
+        buyerId: Int,
+        price: Int
+    ): GameState {
+        if (!canSellOrAuction(state, sellerId, tileIndex) || price <= 0) return state
+        val buyer = state.players.firstOrNull { it.id == buyerId && !it.isBankrupt && it.id != sellerId }
+            ?: return state
+        val seller = state.players.first { it.id == sellerId }
+        val tile = BoardData.tileAt(tileIndex)
+
+        if (buyer.cash < price) {
+            return state.appendLog("${buyer.name} لا يملك رصيداً كافياً ($price جنيه) لشراء ${tile.name}.", 0xFFEF4444)
+        }
+
+        val offer = PendingAction.DirectSaleOffer(
+            tileIndex = tileIndex,
+            sellerId = sellerId,
+            buyerId = buyerId,
+            price = price
+        )
+
+        // If buyer is AI, evaluate immediately!
+        if (buyer.isBot) {
+            val aiMaxFairPrice = computeAiValuation(state, buyerId, tileIndex)
+            return if (price <= aiMaxFairPrice && (buyer.cash - price) >= 150) {
+                executePropertyTransfer(state, tileIndex, sellerId, buyerId, price, "بيع مباشر")
+            } else {
+                state.appendLog(
+                    "رفض ${buyer.name} عرض شراء ${tile.name} من ${seller.name} بمبلغ $price جنيه.",
+                    0xFF9CA3AF
+                )
+            }
+        }
+
+        return state.copy(pendingAction = offer)
+            .appendLog("${seller.name} عرض بيع ${tile.name} على ${buyer.name} بمبلغ $price جنيه.", 0xFFF59E0B)
+    }
+
+    fun acceptDirectSale(state: GameState): GameState {
+        val offer = state.pendingAction as? PendingAction.DirectSaleOffer ?: return state
+        val cleared = state.copy(pendingAction = PendingAction.None)
+        return executePropertyTransfer(cleared, offer.tileIndex, offer.sellerId, offer.buyerId, offer.price, "بيع مباشر")
+    }
+
+    fun declineDirectSale(state: GameState): GameState {
+        val offer = state.pendingAction as? PendingAction.DirectSaleOffer ?: return state
+        val buyer = state.players.first { it.id == offer.buyerId }
+        val tile = BoardData.tileAt(offer.tileIndex)
+        return state.copy(pendingAction = PendingAction.None)
+            .appendLog("رفض ${buyer.name} شراء ${tile.name}.", 0xFF9CA3AF)
+    }
+
+    fun startSecretAuction(state: GameState, sellerId: Int, tileIndex: Int): GameState {
+        if (!canSellOrAuction(state, sellerId, tileIndex)) return state
+        val tile = BoardData.tileAt(tileIndex)
+        val seller = state.players.first { it.id == sellerId }
+        val opponents = state.activePlayers.filter { it.id != sellerId }
+        if (opponents.isEmpty()) return state
+
+        val initialBids = mutableMapOf<Int, Int>()
+        val humanBidders = mutableListOf<Int>()
+
+        for (opp in opponents) {
+            if (opp.isBot) {
+                val bid = computeAiAuctionBid(state, opp.id, tileIndex)
+                if (bid > 0) initialBids[opp.id] = bid
+            } else {
+                humanBidders.add(opp.id)
+            }
+        }
+
+        val auction = PendingAction.SecretAuction(
+            tileIndex = tileIndex,
+            sellerId = sellerId,
+            pendingHumanBidderIds = humanBidders,
+            submittedBids = initialBids,
+            biddingComplete = humanBidders.isEmpty()
+        )
+
+        return state.copy(pendingAction = auction)
+            .appendLog("🔨 ${seller.name} طرح ${tile.name} في مزاد سري!", 0xFFF59E0B)
+    }
+
+    fun submitHumanAuctionBid(state: GameState, bidderId: Int, bidAmount: Int): GameState {
+        val auction = state.pendingAction as? PendingAction.SecretAuction ?: return state
+        val bidder = state.players.firstOrNull { it.id == bidderId } ?: return state
+        val validBid = bidAmount.coerceIn(0, bidder.cash)
+
+        val updatedBids = auction.submittedBids.toMutableMap()
+        if (validBid > 0) {
+            updatedBids[bidderId] = validBid
+        }
+        val remainingHumans = auction.pendingHumanBidderIds.filter { it != bidderId }
+        return state.copy(
+            pendingAction = auction.copy(
+                pendingHumanBidderIds = remainingHumans,
+                submittedBids = updatedBids,
+                biddingComplete = remainingHumans.isEmpty()
+            )
+        )
+    }
+
+    fun acceptAuctionBid(state: GameState, winningBidderId: Int): GameState {
+        val auction = state.pendingAction as? PendingAction.SecretAuction ?: return state
+        val price = auction.submittedBids[winningBidderId] ?: return state
+        val cleared = state.copy(pendingAction = PendingAction.None)
+        return executePropertyTransfer(
+            cleared,
+            auction.tileIndex,
+            auction.sellerId,
+            winningBidderId,
+            price,
+            "مزاد سري"
+        )
+    }
+
+    fun cancelAuction(state: GameState): GameState {
+        val auction = state.pendingAction as? PendingAction.SecretAuction ?: return state
+        val tile = BoardData.tileAt(auction.tileIndex)
+        return state.copy(pendingAction = PendingAction.None)
+            .appendLog("تم إلغاء المزاد السري على ${tile.name}.", 0xFF9CA3AF)
+    }
+
+    private fun executePropertyTransfer(
+        state: GameState,
+        tileIndex: Int,
+        sellerId: Int,
+        buyerId: Int,
+        price: Int,
+        modeLabel: String
+    ): GameState {
+        val prop = state.properties[tileIndex] ?: return state
+        if (prop.ownerId != sellerId || prop.isMortgaged) return state
+        val buyer = state.players.first { it.id == buyerId }
+        val seller = state.players.first { it.id == sellerId }
+        if (buyer.cash < price) return state
+
+        val tile = BoardData.tileAt(tileIndex)
+        var nextState = state
+        val updatedProps = nextState.properties.toMutableMap()
+
+        // If seller had buildings on the group, return them to bank at 75% first since group ownership breaks
+        tile.colorGroup?.let { group ->
+            if (!group.isSoloGroup) {
+                BoardData.tilesInGroup(group).forEach { gt ->
+                    val gp = updatedProps[gt.index]
+                    if (gp != null && gp.ownerId == sellerId && gp.buildingTier != BuildingTier.NONE) {
+                        val refund = gt.returnBuildingRefund(gp.buildingTier)
+                        nextState = addCash(nextState, sellerId, refund)
+                        updatedProps[gt.index] = gp.copy(buildingTier = BuildingTier.NONE)
+                    }
+                }
+            }
+        }
+
+        updatedProps[tileIndex] = updatedProps[tileIndex]!!.copy(ownerId = buyerId, buildingTier = BuildingTier.NONE)
+
+        val payment = buildCashPayment(
+            payerName = buyer.name,
+            receiverName = seller.name,
+            amountDue = price,
+            reason = "$modeLabel: ${tile.name}"
+        )
+
+        nextState = nextState
+            .updatePlayer(buyerId) { it.copy(cash = it.cash - price) }
+            .updatePlayer(sellerId) { it.copy(cash = it.cash + price) }
+            .copy(properties = updatedProps, lastPayment = payment)
+            .appendLog(
+                "🤝 $modeLabel: اشترى ${buyer.name} مدينة ${tile.name} من ${seller.name} بمبلغ $price جنيه!",
+                0xFF10B981
+            )
+
+        return checkWinCondition(nextState)
+    }
+
+    // ==================== PAYMENTS, AUTO-LIQUIDATION & BANKRUPTCY ====================
 
     fun chargePlayer(
         state: GameState,
         payerId: Int,
         amount: Int,
         creditorId: Int?,
-        reason: String,
-        showNotice: Boolean
+        reason: String
     ): GameState {
         if (amount <= 0) return state.copy(phase = TurnPhase.POST_ACTION)
         val payer = state.players.first { it.id == payerId }
+        val receiverName = creditorId?.let { id -> state.players.firstOrNull { it.id == id }?.name } ?: "البنك"
 
-        if (payer.cash >= amount) {
-            var nextState = state.updatePlayer(payerId) { it.copy(cash = it.cash - amount) }
+        // Automatic "البنك يدفع عنك" keepable card!
+        if (payer.bankPaysNextCards > 0) {
+            var covered = state.updatePlayer(payerId) { it.copy(bankPaysNextCards = it.bankPaysNextCards - 1) }
             if (creditorId != null && creditorId >= 0) {
-                nextState = addCash(nextState, creditorId, amount)
-            } else if (creditorId == null && nextState.settings.clubFinesPotEnabled) {
-                nextState = nextState.copy(clubFinesPot = nextState.clubFinesPot + amount)
+                covered = addCash(covered, creditorId, amount)
             }
-
-            nextState = nextState.appendLog("${payer.name} دفع $amount جنيه ($reason).", 0xFFEF4444)
-            nextState = nextState.copy(
-                phase = TurnPhase.POST_ACTION,
-                pendingAction = if (showNotice) {
-                    PendingAction.InfoNotice(
-                        title = "دفع إيجار / رسوم",
-                        message = "دفع ${payer.name} مبلغ $amount جنيه — $reason.",
-                        accentHex = 0xFFEF4444
-                    )
-                } else {
-                    PendingAction.None
-                }
-            )
-            return checkWinCondition(nextState)
-        }
-
-        // Insufficient cash: trigger debt resolution so player can mortgage/sell or go bankrupt
-        return state.copy(
-            phase = TurnPhase.RESOLVING_TILE,
-            pendingAction = PendingAction.DebtResolution(
-                amountOwed = amount,
-                creditorId = creditorId,
+            val payment = CashPaymentBreakdown(
+                id = paymentCounter++,
+                payerName = payer.name,
+                receiverName = receiverName,
+                amountDue = amount,
+                billsHanded = emptyList(),
+                changeReturned = emptyList(),
+                coveredByBankCard = true,
                 reason = reason
             )
-        ).appendLog(
-            "${payer.name} لا يملك رصيداً كافياً لسداد $amount جنيه ($reason)!",
-            0xFFEF4444
-        )
-    }
-
-    fun settlePendingDebt(state: GameState): GameState {
-        val debt = state.pendingAction as? PendingAction.DebtResolution ?: return state
-        val player = state.currentPlayer
-        if (player.cash < debt.amountOwed) return state
-
-        var nextState = state.updatePlayer(player.id) { it.copy(cash = it.cash - debt.amountOwed) }
-            .copy(pendingAction = PendingAction.None, phase = TurnPhase.POST_ACTION)
-
-        when {
-            debt.creditorId == -2 -> {
-                val opponents = nextState.activePlayers.filter { it.id != player.id }
-                val share = if (opponents.isNotEmpty()) debt.amountOwed / opponents.size else 0
-                for (opp in opponents) {
-                    nextState = addCash(nextState, opp.id, share)
-                }
-            }
-            debt.creditorId != null && debt.creditorId >= 0 -> {
-                nextState = addCash(nextState, debt.creditorId, debt.amountOwed)
-            }
-            else -> {
-                if (nextState.settings.clubFinesPotEnabled) {
-                    nextState = nextState.copy(clubFinesPot = nextState.clubFinesPot + debt.amountOwed)
-                }
-            }
+            return checkWinCondition(
+                covered.copy(phase = TurnPhase.POST_ACTION, lastPayment = payment)
+                    .appendLog("🏦 بطاقة (البنك يدفع عنك) غطّت $amount جنيه عن ${payer.name} ($reason)!", 0xFF10B981)
+            )
         }
 
-        nextState = nextState.appendLog(
-            "${player.name} سدّد مبلغ ${debt.amountOwed} جنيه (${debt.reason}).",
-            0xFF10B981
-        )
-        return checkWinCondition(nextState)
+        var working = state
+        // Automatic bank asset liquidation if cash is insufficient
+        if (working.players.first { it.id == payerId }.cash < amount) {
+            working = autoLiquidateForAmount(working, payerId, amount)
+        }
+
+        val updatedPayer = working.players.first { it.id == payerId }
+        if (updatedPayer.cash >= amount) {
+            val payment = buildCashPayment(
+                payerName = updatedPayer.name,
+                receiverName = receiverName,
+                amountDue = amount,
+                reason = reason
+            )
+            var nextState = working.updatePlayer(payerId) { it.copy(cash = it.cash - amount) }
+            if (creditorId != null && creditorId >= 0) {
+                nextState = addCash(nextState, creditorId, amount)
+            }
+            return checkWinCondition(
+                nextState.copy(phase = TurnPhase.POST_ACTION, lastPayment = payment)
+                    .appendLog("${updatedPayer.name} دفع $amount جنيه ($reason).", 0xFFEF4444)
+            )
+        }
+
+        // Still cannot pay after full liquidation -> Bankruptcy!
+        return executeBankruptcy(working, payerId, creditorId, reason)
     }
 
-    fun declareBankruptcy(state: GameState): GameState {
-        val debt = state.pendingAction as? PendingAction.DebtResolution
-        val player = state.currentPlayer
+    private fun chargePlayerToOpponents(
+        state: GameState,
+        payerId: Int,
+        opponentIds: List<Int>,
+        amountEach: Int,
+        reason: String
+    ): GameState {
+        val totalOwed = opponentIds.size * amountEach
+        val payer = state.players.first { it.id == payerId }
 
+        if (payer.bankPaysNextCards > 0) {
+            var covered = state.updatePlayer(payerId) { it.copy(bankPaysNextCards = it.bankPaysNextCards - 1) }
+            opponentIds.forEach { oppId -> covered = addCash(covered, oppId, amountEach) }
+            val payment = CashPaymentBreakdown(
+                id = paymentCounter++,
+                payerName = payer.name,
+                receiverName = "اللاعبين",
+                amountDue = totalOwed,
+                billsHanded = emptyList(),
+                changeReturned = emptyList(),
+                coveredByBankCard = true,
+                reason = reason
+            )
+            return checkWinCondition(
+                covered.copy(phase = TurnPhase.POST_ACTION, lastPayment = payment)
+                    .appendLog("🏦 بطاقة (البنك يدفع عنك) غطّت تعويض اللاعبين ($totalOwed جنيه) عن ${payer.name}!", 0xFF10B981)
+            )
+        }
+
+        var working = state
+        if (working.players.first { it.id == payerId }.cash < totalOwed) {
+            working = autoLiquidateForAmount(working, payerId, totalOwed)
+        }
+
+        val updatedPayer = working.players.first { it.id == payerId }
+        if (updatedPayer.cash >= totalOwed) {
+            val payment = buildCashPayment(updatedPayer.name, "اللاعبين", totalOwed, reason)
+            var nextState = working.updatePlayer(payerId) { it.copy(cash = it.cash - totalOwed) }
+            opponentIds.forEach { oppId -> nextState = addCash(nextState, oppId, amountEach) }
+            return checkWinCondition(
+                nextState.copy(phase = TurnPhase.POST_ACTION, lastPayment = payment)
+                    .appendLog("${updatedPayer.name} دفع $amountEach جنيه لكل لاعب آخر ($reason).", 0xFFEF4444)
+            )
+        }
+
+        return executeBankruptcy(working, payerId, creditorId = null, reason = reason)
+    }
+
+    /**
+     * Automatic Bank Asset Liquidation:
+     * 1) Return buildings at 75% refund (cheapest cities first)
+     * 2) Mortgage unmortgaged properties at 50%
+     * 3) Release remaining properties to bank if still short
+     */
+    private fun autoLiquidateForAmount(state: GameState, playerId: Int, targetCash: Int): GameState {
+        var current = state
+
+        // Step 1: return buildings at 75%
+        while (current.players.first { it.id == playerId }.cash < targetCash) {
+            val withBld = current.properties.values
+                .filter { it.ownerId == playerId && it.buildingTier != BuildingTier.NONE }
+                .sortedBy { BoardData.tileAt(it.tileIndex).price }
+            val next = withBld.firstOrNull() ?: break
+            current = returnBuildingToBank(current, playerId, next.tileIndex)
+        }
+
+        // Step 2: mortgage unmortgaged properties at 50%
+        while (current.players.first { it.id == playerId }.cash < targetCash) {
+            val unmortgaged = current.properties.values
+                .filter { it.ownerId == playerId && !it.isMortgaged }
+                .sortedBy { BoardData.tileAt(it.tileIndex).price }
+            val next = unmortgaged.firstOrNull() ?: break
+            current = mortgageProperty(current, playerId, next.tileIndex)
+        }
+
+        return current
+    }
+
+    private fun executeBankruptcy(
+        state: GameState,
+        playerId: Int,
+        creditorId: Int?,
+        reason: String
+    ): GameState {
+        val player = state.players.first { it.id == playerId }
         var nextState = state
         val remainingCash = player.cash.coerceAtLeast(0)
-
-        if (debt?.creditorId != null && debt.creditorId >= 0 && remainingCash > 0) {
-            nextState = addCash(nextState, debt.creditorId, remainingCash)
-        } else if (debt?.creditorId == -2 && remainingCash > 0) {
-            val opponents = nextState.activePlayers.filter { it.id != player.id }
-            val share = if (opponents.isNotEmpty()) remainingCash / opponents.size else 0
-            for (opp in opponents) {
-                nextState = addCash(nextState, opp.id, share)
-            }
+        if (creditorId != null && creditorId >= 0 && remainingCash > 0) {
+            nextState = addCash(nextState, creditorId, remainingCash)
         }
 
         val updatedProps = nextState.properties.mapValues { (_, prop) ->
-            if (prop.ownerId == player.id) PropertyState(tileIndex = prop.tileIndex) else prop
+            if (prop.ownerId == playerId) PropertyState(tileIndex = prop.tileIndex) else prop
         }
 
-        nextState = nextState.updatePlayer(player.id) {
-            it.copy(cash = 0, isBankrupt = true, inJail = false)
+        nextState = nextState.updatePlayer(playerId) {
+            it.copy(cash = 0, isBankrupt = true, inJail = false, doubleNextRoll = false)
         }.copy(
             properties = updatedProps,
+            clubMemberIds = nextState.clubMemberIds.filter { it != playerId },
             pendingAction = PendingAction.None,
             hasExtraTurn = false,
             consecutiveDoubles = 0,
             phase = TurnPhase.POST_ACTION
-        ).appendLog("أعلن ${player.name} إفلاسه وخرج من المنافسة!", 0xFFEF4444)
+        ).appendLog("💸 أفلس ${player.name} بعد تصفية أملاكه ($reason) وخرج من اللعبة!", 0xFFEF4444)
 
         nextState = checkWinCondition(nextState)
         return if (nextState.phase == TurnPhase.GAME_OVER) nextState else advanceToNextPlayer(nextState)
@@ -962,6 +1214,49 @@ object GameEngine {
             return state.copy(pendingAction = PendingAction.None)
         }
         return state
+    }
+
+    // ==================== PAPER MONEY BREAKDOWN ("الدفع بالورق") ====================
+
+    fun buildCashPayment(
+        payerName: String,
+        receiverName: String,
+        amountDue: Int,
+        reason: String
+    ): CashPaymentBreakdown {
+        val rounded = amountDue.coerceAtLeast(1)
+        // Find a natural paper-bill combination (if a single slightly larger bill covers it, show change!)
+        val singleCoveringBill = BILL_DENOMINATIONS.lastOrNull { it >= rounded }
+        val (handed, change) = if (singleCoveringBill != null && singleCoveringBill > rounded && (singleCoveringBill - rounded) <= 50) {
+            listOf(singleCoveringBill) to decomposeToBills(singleCoveringBill - rounded)
+        } else {
+            val exact = decomposeToBills(rounded)
+            exact to emptyList()
+        }
+
+        return CashPaymentBreakdown(
+            id = paymentCounter++,
+            payerName = payerName,
+            receiverName = receiverName,
+            amountDue = rounded,
+            billsHanded = handed,
+            changeReturned = change,
+            coveredByBankCard = false,
+            reason = reason
+        )
+    }
+
+    private fun decomposeToBills(amount: Int): List<Int> {
+        var rem = amount
+        val result = mutableListOf<Int>()
+        for (denom in BILL_DENOMINATIONS) {
+            while (rem >= denom) {
+                result.add(denom)
+                rem -= denom
+            }
+        }
+        if (rem > 0) result.add(rem)
+        return result
     }
 
     // ==================== TURN & WIN CONDITIONS ====================
@@ -1019,10 +1314,9 @@ object GameEngine {
         if (state.winnerId != null) return state
         val active = state.activePlayers
 
-        // Last standing wins in both modes if everyone else is bankrupt
         if (active.size == 1) {
             val winner = active.first()
-            val reason = "فاز ${winner.name} بصفته آخر لاعب غير مفلس في بنك الحظ!"
+            val reason = "فاز ${winner.name} بصفته آخر لاعب متبقٍ في بنك الحظ!"
             return state.copy(
                 winnerId = winner.id,
                 phase = TurnPhase.GAME_OVER,
@@ -1030,11 +1324,12 @@ object GameEngine {
             ).appendLog("🏆 $reason", 0xFFF59E0B)
         }
 
-        if (state.settings.winCondition == WinCondition.TARGET_WEALTH) {
+        if (state.settings.winCondition == WinCondition.RICHEST_NET_WORTH) {
             val target = state.settings.targetWealth
-            val winner = active.firstOrNull { it.cash >= target }
+            val winner = active.firstOrNull { calculateNetWorth(state, it.id) >= target }
             if (winner != null) {
-                val reason = "وصل ${winner.name} إلى المستهدف ($target جنيه) برصيد ${winner.cash} جنيه!"
+                val netWorth = calculateNetWorth(state, winner.id)
+                val reason = "وصل ${winner.name} إلى صافي ثروة $netWorth جنيه (المستهدف $target جنيه)!"
                 return state.copy(
                     winnerId = winner.id,
                     phase = TurnPhase.GAME_OVER,
@@ -1046,19 +1341,14 @@ object GameEngine {
         return state
     }
 
-    /**
-     * Computes player's total net worth (cash + property prices + building values).
-     */
     fun calculateNetWorth(state: GameState, playerId: Int): Int {
         val player = state.players.firstOrNull { it.id == playerId } ?: return 0
         var total = player.cash
         state.properties.values.filter { it.ownerId == playerId }.forEach { prop ->
             val tile = BoardData.tileAt(prop.tileIndex)
             total += if (prop.isMortgaged) tile.mortgageValue() else tile.price
-            var tier: BuildingTier? = prop.buildingTier
-            while (tier != null && tier != BuildingTier.NONE) {
-                total += tile.buildCost(tier)
-                tier = tier.previous()
+            if (prop.buildingTier != BuildingTier.NONE) {
+                total += tile.buildCost(prop.buildingTier)
             }
         }
         return total
@@ -1066,9 +1356,51 @@ object GameEngine {
 
     // ==================== AI LOGIC ====================
 
-    /**
-     * Executes one smart AI decision step for the current pending action or post-action phase.
-     */
+    fun shouldAiBuyProperty(state: GameState, tileIndex: Int): Boolean {
+        val player = state.currentPlayer
+        val tile = BoardData.tileAt(tileIndex)
+        if (player.cash < tile.price) return false
+
+        val isLuxor = tile.index == BoardData.LUXOR_INDEX
+        val completesGroup = tile.colorGroup?.let { group ->
+            val others = BoardData.tilesInGroup(group).filter { it.index != tile.index }
+            others.isNotEmpty() && others.all { state.properties[it.index]?.ownerId == player.id }
+        } == true
+
+        val reserveNeeded = if (isLuxor || completesGroup) 80 else 180
+        return (player.cash - tile.price) >= reserveNeeded
+    }
+
+    fun shouldAiBuyClubMembership(state: GameState): Boolean {
+        val player = state.currentPlayer
+        return state.clubMemberIds.size < BoardData.CLUB_MAX_MEMBERS &&
+            player.cash >= BoardData.CLUB_MEMBERSHIP_PRICE + 250
+    }
+
+    fun computeAiValuation(state: GameState, aiPlayerId: Int, tileIndex: Int): Int {
+        val tile = BoardData.tileAt(tileIndex)
+        val group = tile.colorGroup
+        val completesGroup = group != null && BoardData.tilesInGroup(group)
+            .filter { it.index != tileIndex }
+            .all { state.properties[it.index]?.ownerId == aiPlayerId }
+
+        val multiplier = when {
+            tileIndex == BoardData.LUXOR_INDEX -> 1.30
+            completesGroup -> 1.35
+            else -> 1.05
+        }
+        return (tile.price * multiplier).roundToInt()
+    }
+
+    fun computeAiAuctionBid(state: GameState, aiPlayerId: Int, tileIndex: Int): Int {
+        val ai = state.players.firstOrNull { it.id == aiPlayerId } ?: return 0
+        val maxSpend = ai.cash - 150
+        if (maxSpend < 50) return 0
+        val fairVal = computeAiValuation(state, aiPlayerId, tileIndex)
+        val bid = minOf(maxSpend, (fairVal * 0.90).roundToInt())
+        return (bid / 10) * 10 // clean round 10-EGP bid
+    }
+
     fun performAiPostActionManagement(state: GameState): GameState {
         var current = state
         val player = current.currentPlayer
@@ -1077,85 +1409,27 @@ object GameEngine {
         val mortgaged = current.properties.values.filter { it.ownerId == player.id && it.isMortgaged }
         for (prop in mortgaged) {
             val tile = BoardData.tileAt(prop.tileIndex)
-            if (current.currentPlayer.cash >= tile.unmortgageCost() + 350) {
+            if (current.currentPlayer.cash >= tile.unmortgageCost() + 300) {
                 current = unmortgageProperty(current, player.id, prop.tileIndex)
             }
         }
 
-        // 2. Don't spend below win threshold if very close to winning in TARGET_WEALTH mode
-        val nearTargetWin = current.settings.winCondition == WinCondition.TARGET_WEALTH &&
-            current.currentPlayer.cash >= current.settings.targetWealth - 250
+        // 2. Strategically build or upgrade (جراج -> استراحة -> سوق) on الأقصر or completed groups
+        val buildable = current.properties.values
+            .filter { it.ownerId == player.id && canBuildOn(current, player.id, it.tileIndex) }
+            .sortedByDescending { BoardData.tileAt(it.tileIndex).price }
 
-        if (!nearTargetWin) {
-            // Strategically build on Luxor or completed color groups when having surplus cash
-            val buildable = current.properties.values
-                .filter { it.ownerId == player.id && canBuildOn(current, player.id, it.tileIndex) }
-                .sortedByDescending { BoardData.tileAt(it.tileIndex).price }
-
-            for (prop in buildable) {
-                val tile = BoardData.tileAt(prop.tileIndex)
-                val nextTier = prop.buildingTier.next() ?: continue
-                val cost = tile.buildCost(nextTier)
-                if (current.currentPlayer.cash - cost >= 250) {
-                    current = buildOnCity(current, player.id, prop.tileIndex)
-                    break // Build one upgrade per turn to keep pacing natural
-                }
+        for (prop in buildable) {
+            val tile = BoardData.tileAt(prop.tileIndex)
+            val nextTier = prop.buildingTier.next() ?: continue
+            val cost = tile.upgradeCost(prop.buildingTier, nextTier)
+            if (current.currentPlayer.cash - cost >= 200) {
+                current = buildOrUpgradeCity(current, player.id, prop.tileIndex, nextTier)
+                break
             }
         }
 
         return current
-    }
-
-    fun shouldAiBuyProperty(state: GameState, tileIndex: Int): Boolean {
-        val player = state.currentPlayer
-        val tile = BoardData.tileAt(tileIndex)
-        if (player.cash < tile.price) return false
-
-        // Don't spend if very close to target wealth win
-        if (state.settings.winCondition == WinCondition.TARGET_WEALTH &&
-            player.cash >= state.settings.targetWealth - 150
-        ) {
-            return false
-        }
-
-        val isLuxor = tile.index == BoardData.LUXOR_INDEX
-        val completesGroup = tile.colorGroup?.let { group ->
-            val others = BoardData.tilesInGroup(group).filter { it.index != tile.index }
-            others.isNotEmpty() && others.all { state.properties[it.index]?.ownerId == player.id }
-        } == true
-
-        val reserveNeeded = if (isLuxor || completesGroup) 100 else 200
-        return (player.cash - tile.price) >= reserveNeeded
-    }
-
-    fun resolveAiDebt(state: GameState): GameState {
-        var current = state
-        val debt = current.pendingAction as? PendingAction.DebtResolution ?: return current
-        val playerId = current.currentPlayer.id
-
-        // Step 1: sell buildings on lowest-value properties first
-        while (current.currentPlayer.cash < debt.amountOwed) {
-            val withBuildings = current.properties.values
-                .filter { it.ownerId == playerId && it.buildingTier != BuildingTier.NONE }
-                .sortedBy { BoardData.tileAt(it.tileIndex).price }
-            val nextToSell = withBuildings.firstOrNull() ?: break
-            current = sellBuilding(current, playerId, nextToSell.tileIndex)
-        }
-
-        // Step 2: mortgage unmortgaged properties
-        while (current.currentPlayer.cash < debt.amountOwed) {
-            val mortgageable = current.properties.values
-                .filter { it.ownerId == playerId && !it.isMortgaged && it.buildingTier == BuildingTier.NONE }
-                .sortedBy { BoardData.tileAt(it.tileIndex).price }
-            val nextToMortgage = mortgageable.firstOrNull() ?: break
-            current = mortgageProperty(current, playerId, nextToMortgage.tileIndex)
-        }
-
-        return if (current.currentPlayer.cash >= debt.amountOwed) {
-            settlePendingDebt(current)
-        } else {
-            declareBankruptcy(current)
-        }
     }
 
     // ==================== HELPERS ====================
@@ -1177,6 +1451,6 @@ object GameEngine {
             message = message,
             accentHex = accentHex
         )
-        return copy(logs = (listOf(entry) + logs).take(80))
+        return copy(logs = (listOf(entry) + logs).take(90))
     }
 }
